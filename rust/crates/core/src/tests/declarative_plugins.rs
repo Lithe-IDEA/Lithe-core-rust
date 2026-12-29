@@ -107,6 +107,8 @@ fn fixture(name: &str) -> Value {
         "native-panel.plugin.json" => contract_file!("fixtures/ui/native-panel.plugin.json"),
         "process-view.plugin.json" => contract_file!("fixtures/ui/process-view.plugin.json"),
         "new-items.plugin.json" => contract_file!("fixtures/ui/new-items.plugin.json"),
+        "custom-editor.plugin.json" => contract_file!("fixtures/ui/custom-editor.plugin.json"),
+        "file-menu.plugin.json" => contract_file!("fixtures/ui/file-menu.plugin.json"),
         "commit-actions.plugin.json" => contract_file!("fixtures/ui/commit-actions.plugin.json"),
         "native-settings.plugin.json" => contract_file!("fixtures/ui/native-settings.plugin.json"),
         "native-dependencies.plugin.json" => {

@@ -16,6 +16,7 @@ hosts = ["macos", "windows"]
 lithe-git-host = { path = "../git-host" }
 
 [dev-dependencies]
+lithe-diagnostics = { path = "../diagnostics", features = ["test-support"] }
 lithe-git = { path = "../git" }
 lithe-lsp-transport = { path = "../lsp-transport" }
 lithe-platform = { path = "../platform" }

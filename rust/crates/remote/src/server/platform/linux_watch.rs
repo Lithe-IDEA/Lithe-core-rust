@@ -19,6 +19,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -36,6 +37,10 @@ const WATCH_MASK: u32 = libc::IN_CREATE
     | libc::IN_MOVE_SELF
     | libc::IN_ONLYDIR
     | libc::IN_EXCL_UNLINK;
+
+// An open root can defer IN_DELETE_SELF until the last handle closes.
+// Keep the descriptor for scoped reads and check its link count on idle polls.
+const ROOT_CHECK_MS: libc::c_int = 1_000;
 
 /// Read buffer for events; one event is at most a header plus `NAME_MAX`.
 const EVENT_BUFFER_BYTES: usize = 64 * 1024;
@@ -252,7 +257,7 @@ impl Tree {
                 },
             ];
             // SAFETY: the array is live and its length is passed.
-            let ready = unsafe { libc::poll(descriptors.as_mut_ptr(), 2, -1) };
+            let ready = unsafe { libc::poll(descriptors.as_mut_ptr(), 2, ROOT_CHECK_MS) };
             if ready == -1 {
                 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                     continue;
@@ -261,6 +266,19 @@ impl Tree {
             }
             if descriptors[1].revents != 0 {
                 return;
+            }
+            if ready == 0 {
+                // Check the original inode, even if a new directory now has
+                // the same name. Do not look up an untrusted replacement.
+                if self
+                    .root_directory
+                    .metadata()
+                    .is_ok_and(|info| info.nlink() == 0)
+                {
+                    let _ = sink.send(RawEvent::RootRemoved);
+                    return;
+                }
+                continue;
             }
             // SAFETY: the buffer is writable for its full length.
             let read = unsafe { libc::read(self.fd, buffer.as_mut_ptr().cast(), buffer.len()) };

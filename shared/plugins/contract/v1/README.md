@@ -24,7 +24,7 @@ This directory is the cross-platform source of truth:
 | `fixtures/languages/` | Language support: packaged, system-command, and host-integration language servers, `node-runtime` for a runtime launch, and `language-grammar` with `grammars/`; `command-plans.json` holds golden run/test command expansions and language-server launch plans; `language-server-backend-launch.plugin.json` is a language server whose backend resolves the launch and a session policy, and `language-server-launch-resolution.json` holds its golden first-step plans and decoded answers |
 | `fixtures/backend/` | Plugin backends (`backend`, `backend-workspace`, `command-backend`, `terminal-backend`); cross-plugin calls (`plugin-functions-exporter`, `plugin-functions-caller`); `function-protocol.json` holds golden plugin-function negotiation, registration, invocation, outcome, progress, and refusal cases, `plugin-logging.json` the golden `litheLogging` negotiation and notifications |
 | `fixtures/editor/` | Editor actions served by a backend: `editor-actions.plugin.json`, icons, alternatives and click results in `editor-actions.json`; editor providers in `editor-providers.plugin.json` with registration and result cases in `editor-providers.json` |
-| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel; `native-panel.plugin.json` and `native-settings.plugin.json`: [native library views](#native-library-views) without a backend; `process-view.plugin.json`: [process views](#process-views) in a tool window and in an [application window](#application-windows), and the command that opens the latter; `commit-actions.plugin.json`: [commit actions](#staged-changes-and-commit-actions), with result cases in `commit-action-results.json` |
+| `fixtures/ui/` | `view-panel.plugin.json`: a [plugin view](#plugin-views) in a tool window and in a settings region, with golden `plugins.ui.applyResult` cases in `view-results.json`; `web-panel.plugin.json`: a web panel; `native-panel.plugin.json` and `native-settings.plugin.json`: [native library views](#native-library-views) without a backend; `process-view.plugin.json`: [process views](#process-views) in a tool window and in an [application window](#application-windows), and the command that opens the latter; `commit-actions.plugin.json`: [commit actions](#staged-changes-and-commit-actions), with result cases in `commit-action-results.json`; `custom-editor.plugin.json`: a [custom editor](#custom-editors) for files; `file-menu.plugin.json`: [context menu entries](#file-menus) for files |
 | `fixtures/settings/` | Plugin settings; `l10n/zh-Hans.json` translates `settings.plugin.json`, and `localization-cases.json` holds golden translation choices and rejections |
 | `fixtures/build-systems/` | Build systems (`build-*`: static file, command output, instance options, model producer and consumer, tool path, toolchains); `build-plans.json` holds golden build-system plans and decoded outputs |
 | `fixtures/run-configuration-types/` | `run-configuration-types.plugin.json`: Go Build and Go Test kinds of run configuration with choice, text, file, directory, arguments and checkbox fields, and `l10n/zh-Hans.json` translating them |
@@ -966,7 +966,7 @@ in `fixtures/settings/localization-cases.json`.
 | `beforeLaunchTasks.<buildSystemID>.<taskID>` | A [before-launch task](#before-launch-tasks)'s text, shaped like `runConfigurationTypes`; refused as `plugin.build.invalidLocalization` |
 | `buildOptions.<buildSystemID>.<optionID>` | A [build option](#build-systems)'s `displayName` and `description`, and `choices.<value>` with a declared choice's `title`; Core applies it to the manifest before detection (`build.localizeOptions`), so the option dialogs, toolbar toggles and tree nodes show it; refused as `plugin.build.invalidLocalization` |
 | `projectGenerators.<id>` | The generator's `displayName` and `description`, `fields.<id>` with `title`, `description` and a text `placeholder`, and `fields.<id>.options.<value>` with `title`, `description` and an existing `group` heading. Only declared choices can be translated. |
-| `ui.toolWindows.<id>`, `ui.windows.<id>`, `ui.commands.<id>`, `ui.commitActions.<id>`, `ui.newItems.<id>`, `ui.newItems.<id>.<variantID>` | Each entry's `title` (1–256 UTF-8 bytes, non-blank, without control characters); Core applies it in `plugins.installed.contributions` so tool windows, application windows, commands and commit actions show translated titles; refused as `plugin.ui.invalidLocalization` |
+| `ui.toolWindows.<id>`, `ui.windows.<id>`, `ui.commands.<id>`, `ui.commitActions.<id>`, `ui.customEditors.<id>`, `ui.fileMenus.<itemID>`, `ui.newItems.<id>`, `ui.newItems.<id>.<variantID>` | Each entry's `title` (1–256 UTF-8 bytes, non-blank, without control characters); Core applies it in `plugins.installed.contributions` so tool windows, application windows, commands, commit actions, custom editors and file menus show translated titles; refused as `plugin.ui.invalidLocalization` |
 
 Every member is optional, and text a file leaves out stays as `plugin.json`
 writes it. IDs, option values and their order, stored values, and the grouping
@@ -4034,9 +4034,11 @@ contexts. `fixtures/backend/backend-workspace.plugin.json` is the example.
 - It may start without a page. It needs at least one way to start: a web
   tool window (first page call), a `view` or `nativeView` in a window or
   settings region (first backend call), a [`processView`](#process-views) in a
-  tool window or an application window (opening it), a `ui.commands[]` entry
+  tool window or an application window (opening it), a
+  [custom editor](#custom-editors) (opening a file in it), a `ui.commands[]` entry
   (its `onCommand:<id>` also starts the backend), a
-  [commit action](#staged-changes-and-commit-actions) (pressing its button), the `onWorkspaceOpen`
+  [commit action](#staged-changes-and-commit-actions) (pressing its button), a
+  [file menu](#file-menus) (picking an entry), the `onWorkspaceOpen`
   event, a declared build system (`onBuildSystem:<id>`), or a provider the host queries: a toolchain or keymap import
   provider, a language server with `launch.kind: "backend"`, whose start
   asks the backend for its command line, or an [agent](#agents) whose native
@@ -9004,7 +9006,8 @@ authority returns `plugin.host.authorityUnsupported`.
 | Methods (prefix `lithe/host/`) | Permission | Params in addition to `context` | Result |
 | --- | --- | --- | --- |
 | `documents/list` | `documents.read` | none | `{documents:[<summary>]}` |
-| `documents/getSnapshot` | `documents.read` | `documentID` | `{document:<summary>, text}` from the dirty live buffer |
+| `documents/getSnapshot` | `documents.read` | `documentID,offset?,expectedVersion?` | `{document:<summary>, text}` from the dirty live buffer; with `offset` also `nextOffset,byteCount`, see [Reading a long document](#reading-a-long-document) |
+| `documents/watch` | `documents.read` | `documentID` | `{subscriptionID}`; events contain `{document:<summary>}`, or `{closed:true}` as the last one; see [Custom editors](#custom-editors) |
 | `documents/save` | `documents.save` | `documentID,expectedVersion?` | `{document:<summary>}` after the write, `isDirty:false`; see [Saving documents and changing files](#saving-documents-and-changing-files) |
 | `documents/saveAs` | `documents.save` | `documentID,target` (a `{rootID,path}` that does not exist) | `{document:<summary>}` of the new file, opened and selected |
 | `documents/close` | `documents.save` | `documentID` | `null` after saving the document and closing its tab |
@@ -9070,7 +9073,8 @@ blindly. `editor.open/reveal` currently applies a range's start as a caret and
 reports `{kind:"caret",line,column}`, not a fabricated full selection.
 
 Limits: snapshots and file reads expose at most 128 KiB of source text/bytes per
-call; oversized snapshots return `limitExceeded`, file reads report truncation.
+call; an oversized snapshot without `offset` returns `limitExceeded`, file reads
+report truncation.
 This leaves room for worst-case JSON escaping under the 1 MiB serialized host
 request/result budget. Batches contain at most 1,000 edits/selections. Directory
 pages default to 200 and cap at 1,000; search pages default to 100 and cap at 200,
@@ -9085,6 +9089,31 @@ most 4096 UTF-8 bytes, uses `/`, and has no empty, `.` or `..` component,
 backslash, absolute prefix or NUL. On Windows, reserved device names, alternate
 data streams, trailing dots/spaces and other non-storable names are refused.
 `path:""` names the root for `readDirectory` and `stat`, but not `readFile`.
+
+#### Reading a long document
+
+`documents/getSnapshot` answers the whole text while it is at most 128 KiB of
+UTF-8, and `limitExceeded` otherwise. With `offset` it answers a part instead,
+however long the text is:
+
+- `offset` is a position in the text, in UTF-8 bytes. Start with `0`.
+- The answer adds `byteCount`, the length of the whole text, and `nextOffset`,
+  where the next part starts, or `null` after the last one. A part holds at most
+  128 KiB and never ends inside a character. Joined, the parts are the text.
+- `expectedVersion` is required with an `offset` above `0`: pass the `version` of
+  the first part's `document`. If the text has changed since, the answer is
+  `versionConflict`, and the plugin starts again from `0`. Parts of two versions
+  are never mixed.
+- An `offset` past the end or inside a character is `invalidParams`.
+
+`expectedVersion` also works without `offset`. A host that does not know these
+options answers `unsupportedOption` or `invalidParams`; the whole text is then
+the only way to read. To support both, ask for the whole text first, and read in
+parts after `limitExceeded`.
+
+```json
+{"context": {"contextID": "w1", "generation": 1}, "documentID": "d1", "offset": 131072, "expectedVersion": 7}
+```
 
 #### Custom search providers (`workspace/registerSearchProvider`, API-08)
 
@@ -9935,6 +9964,7 @@ context it started in has closed.
 | --- | --- | --- | --- |
 | `run/start` | `run.start` | `context, label, process, temporaryFiles?, debug?, rerun?, testRunID?` | `{runID}` |
 | `run/stop` | `run.start` | `{runID}` or `{sessionID}` | `null` |
+| `run/ensureConfiguration` | `run.start` | `context, type, buildSystemID?, name?, cwd?, values?, matchFields?, select?, start?` | `{configurationID, created}` |
 | `debug/start` | `debug.start` | `context, label, adapter, request, configuration` | `{sessionID}` |
 
 `run/start`:
@@ -10012,6 +10042,52 @@ the request.
 `run/stop` stops a run by `runID` or a debug session by `sessionID` and answers
 `null`, also when it already ended. Cancelling the host request is the same as
 stopping. A backend can stop only runs and sessions it started.
+
+`run/ensureConfiguration` (plan API-29, additive under `run.start` with no
+capability or protocol version bump) lets a backend reuse or create a persistent
+local configuration of one of its own declared
+[`runConfigurationTypes`](#run-configuration-types) (such as after an editor
+action runs a target) without writing `.lithe/run/plugin/` files directly:
+
+- `context` names a local workspace context; remote contexts return
+  `plugin.host.authorityUnsupported`.
+- `type` is required and names a `runConfigurationTypes[].id` declared by the
+  calling plugin. `buildSystemID` defaults to `"@plugin"` (a top-level
+  [workspace application](#workspace-applications)); otherwise it names one of
+  the calling plugin's declared `buildSystems[].id`. An undeclared or foreign
+  `(buildSystemID, type)` fails with `plugin.host.notFound` before any write.
+- `values` is an optional JSON object (default `{}`) keyed by declared field ID
+  (without any editor prefix): booleans for `checkbox`, declared choice strings
+  for `choice`, string arrays for `arguments`, and strings for `text`, `file`
+  and `directory` (`file` and `directory` paths are normalized workspace-relative
+  and checked on disk like the editor form). Unknown field IDs, wrong value
+  types, missing required visible fields, invalid `name` (optional, 1–256 chars
+  without control characters, defaults to the type's `displayName`) or invalid
+  `cwd` (optional, defaults to `"."`) fail with `plugin.host.invalidParams`.
+- `matchFields` is an optional non-empty array of 1–16 distinct declared field
+  IDs. When omitted, matching compares all visible declared fields of `type`.
+  Core searches enabled, available configurations of the same `(pluginID,
+  buildSystemID, type)`, comparing `file`/`directory` fields with the workspace
+  platform's path rules, preferring the currently selected title-bar
+  configuration and then user-authored configurations over generated ones.
+  Matching reuses the existing configuration (`created: false`) without writing
+  to disk or overwriting the user's edited name, arguments, environment,
+  working directory or before-launch steps. When none matches, Core creates a
+  new local configuration in `.lithe/run/plugin/<pluginID>.local.toml`
+  (`created: true`) and the host applies the guarded changes atomically
+  (`plugin.host.diskChanged` on concurrent modification).
+- `select` (optional boolean, default `false`): when `true`, selects
+  `configurationID` in the title bar and exits Current File / temporary mode
+  once configurations refresh.
+- `start` (optional `"none" | "run" | "debug"`, default `"none"`): when `"run"`
+  or `"debug"`, selects and launches `configurationID` through the host's
+  configured launcher (honoring user-edited options and before-launch steps).
+  `"debug"` on a type without `launcher.debugConfigurationType`, or launching in
+  an untrusted workspace, fails with `plugin.host.preconditionFailed` before
+  creating any file.
+- Unknown top-level options fail with `plugin.host.unsupportedOption`. Older
+  hosts omit `lithe/host/run/ensureConfiguration` from `getCapabilities` and
+  answer `plugin.host.unavailable` (`-32601`).
 
 `debug/start`:
 
@@ -11037,6 +11113,9 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 - `ui.newItems` offers [templates in the project tree](#new-files-and-directories).
 - `ui.commitActions`: up to 8 buttons beside the commit message, see
   [Staged changes and commit actions](#staged-changes-and-commit-actions).
+- `ui.customEditors`: up to 16 [editors for files](#custom-editors), shown in the
+  tab of the file.
+- `ui.fileMenus`: up to 16 sets of [context menu entries for files](#file-menus).
 - `ui.commands`: up to 128 entries with stable `id`, `title`, integer `order`
   (default 0), and nonempty `placements` (`commandPalette`, `toolbar`, `menu`).
   A command opens one of the same plugin's windows, a tool window with
@@ -11051,7 +11130,7 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
   [`view`](#plugin-views), [`nativeView`](#native-library-views) and
   [`processView`](#process-views).
 - Declare `onView:<window-id>` and `onCommand:<command-id>` for every window and
-  command, plus `ui.contribute`. The existing permission and activation error
+  command, and `onView:<editor-id>` for every custom editor, plus `ui.contribute`. The existing permission and activation error
   codes apply. IDs and presentation order are normalized deterministically.
 - The host exposes metadata without instantiating the module. Opening an
   entry activates the plugin's UI module on demand; a disabled, quarantined
@@ -11065,6 +11144,148 @@ and the UI cases in `fixtures/manifest/invalid-manifests.json`.
 
 A host may support mouse docking through the existing shared dock state;
 that presentation behavior does not grant additional plugin execution capabilities.
+
+### Custom editors
+
+A plugin can offer an editor of its own for the files its patterns name, such as
+a board for `board.json` or a live-rendered page for `*.md`. The editor takes the
+place of the text in the tab of the file (API-28).
+`fixtures/ui/custom-editor.plugin.json` is the example.
+
+```json
+"ui": { "customEditors": [{ "id": "…", "title": "Outline",
+  "files": ["*.outline", "docs/**/*.md"],
+  "processView": { "function": "outline.open", "protocol": 1 } }] }
+```
+
+- `ui.customEditors` has up to 16 entries with a stable `id` and `title` under
+  the rules of `ui.toolWindows`, optionally `order` (default 0) and `icon`, and
+  exactly one body: a [`processView`](#process-views) or a
+  [`nativeView`](#native-library-views). There is no `view`, `web` or `text`
+  body.
+- `files` lists 1 to 32 patterns, each once. A pattern without `/` is a file name
+  in any directory; one with `/` is a path relative to the workspace. `*` and `?`
+  stay within one path segment and `**` is any number of whole segments. A
+  pattern has at most 4 wildcards and 256 UTF-8 bytes, no blanks around it, no
+  `\`, and no empty, `.` or `..` segment. ASCII case is ignored. A file outside
+  the workspace is matched by its name only.
+- The manifest also needs `backend`, `requires.ui: 0`, `ui.contribute`,
+  `documents.read` and `onView:<editor-id>`, and `requires.nativeUI` for a
+  `nativeView`. `editor.edit` lets the editor change the document.
+
+**Choosing.** Installing a plugin does not change how a file opens. The host
+offers the editor where the file is open, beside the text editor, and the user
+can choose it for all files of the pattern that matched. The closest pattern
+comes first: a path before a name, one without wildcards before one with, then
+the longer one. The user can always go back to the text. The host does so by
+itself, keeping the choice, while the editor is unavailable: the plugin is
+disabled or gone, its body fails to load, or the file is one the host opens only
+as text because of its size. A file over 128 KiB still opens in the editor, which
+reads it [in parts](#reading-a-long-document).
+
+**The document stays the host's.** The custom editor and the text editor show
+one buffer, with one undo history, one unsaved state and one tab. The plugin
+never writes the file:
+
+- It reads the text with `documents/getSnapshot`, which includes unsaved changes;
+  a text over 128 KiB [in parts](#reading-a-long-document).
+- It changes the text with `editor/applyEdits` and the `version` it has read. The
+  change is one undo step, marks the document unsaved, and reaches everything
+  else that shows the document. `plugin.host.versionConflict` means the text has
+  changed since; read it again.
+- It follows the document with `documents/watch`, below. Undo, a reload from
+  disk, another plugin and the text editor change it too.
+- Saving, saving automatically, undo, redo and the question before closing an
+  unsaved file work as for any other file. The keys for them go to the host, not
+  to the editor's body. `documents/save` is there for an editor with a save button.
+
+**Opening.** The body learns its document when it opens:
+
+- A `processView` is called with the `surface`
+  `{customEditorID, document:{documentID, path}}`.
+- A `nativeView` is bound with the surface `customEditor:<editor-id>`. A library
+  that exports `int32_t lithe_native_editor_document(void *instance, const char
+  *document)` is then called once, before the first drawing, with the UTF-8 JSON
+  `{"documentID","path"}`. Zero accepts it; anything else, and a library without
+  the export, leaves the file in the text editor. The text is valid during the
+  call only.
+
+`path` is that of the document summary. Each tab has an instance of its own. The
+view ends when its tab closes, the user goes back to the text, or the plugin
+stops; what it has not written into the document by then is lost, so an editor
+writes changes as they are made.
+
+**`documents/watch`** takes `documentID` and answers `{subscriptionID}`. Events
+arrive through `subscriptions/notify`:
+
+- `{document:<summary>}` after the text, the unsaved state, the path or another
+  member of the summary has changed. The host may join changes that follow each
+  other closely; the last one is always sent. The text is not in the event: read
+  it when `version` is not the one the plugin has. A plugin's own edits are
+  reported too, with the version `editor/applyEdits` answered.
+- `{closed:true}` when the document has closed. It is the last event, and the
+  subscription is gone.
+
+A document that is not open is `plugin.host.notFound`. A session has at most 64
+of these subscriptions, `plugin.host.limitExceeded` beyond them.
+`subscriptions/dispose` ends one. The method works for any open document,
+with or without a custom editor.
+
+A host that shows no custom editors ignores the entries. Core matches files and
+keeps the user's choice with `plugins.customEditors.resolve` and
+`plugins.customEditors.choose`, so every host decides alike.
+
+### File menus
+
+A plugin can add entries of its own to the context menu of the files its
+patterns name (API-03). `fixtures/ui/file-menu.plugin.json` is the example.
+
+```json
+"ui": { "fileMenus": [{ "id": "…", "files": ["*.outline"], "places": ["editor"],
+  "mode": "replace", "items": [
+    { "id": "…", "title": "Promote", "function": "outline.promote" },
+    { "id": "…", "title": "Insert", "separatorBefore": true, "items": [
+      { "id": "…", "title": "Chapter", "function": "outline.insert" }] }] }] }
+```
+
+- `ui.fileMenus` has up to 16 menus with an `id` under the rules of
+  `ui.toolWindows`, `files` with the patterns of
+  [custom editors](#custom-editors), and optionally `order` (default 0). The
+  manifest also needs `backend`, `requires.ui: 0` and `ui.contribute`, and no
+  activation event: picking an entry starts the backend.
+- `places` says where the menu is opened: `editor` in the text of the file,
+  `editorTab` on its tab, `projectTree` on the file in the project tree.
+- `items` has 1 to 32 entries in the order they are shown, those of submenus
+  included. An entry has an `id` like that of a menu, a `title`, optionally an
+  [`icon`](#ui-icons) and `separatorBefore`, and exactly one of `function`, a
+  [plugin function](#plugin-functions), and `items`, a submenu. A submenu holds no
+  further submenu. In `l10n/<language>.json` titles are translated by entry ID
+  under `ui.fileMenus`.
+
+**Adding or replacing.** With `mode: "append"`, the default, the entries follow
+those of the host. With `mode: "replace"` they take their place, and the host
+moves its own entries into one submenu at the end, so that the user never loses
+renaming, deleting or copying to a plugin. When several menus would replace, the
+one with the closest pattern does; the entries of the others are added. Core
+decides with `plugins.fileMenus.resolve`. A directory, and a selection of
+several files, keep the menu of the host.
+
+**Picking an entry** calls `function` through `lithe/function/invoke` with the
+workspace as its context and these params; the result is ignored, and a failure
+shows its message to the user:
+
+| Field | Meaning |
+| --- | --- |
+| `itemID` | ID of the entry, so one function can serve several |
+| `place` | The place the menu was opened at |
+| `resource` | `{rootID, path}` of the file, or null for a file outside the workspace |
+| `document` | `{documentID, path}` when the file is open in this window. `editor/getSelections` reads its selection and `editor/applyEdits` changes it, each with its own permission |
+| `language` | Interface language tag |
+
+The menu inside the body of a custom editor, a tool window or another view the
+plugin draws is the plugin's own; `editor` is the text editor of the host. A
+workspace the user does not trust has no plugin entries, and neither has a remote
+one.
 
 ### New files and directories
 
@@ -11249,7 +11470,8 @@ preserves the existing body and keyword rules.
   and never opens a library.
 - The desktop adapter uses Viva's `viva_plugin_open` and may adapt
   `lithe_native_bind_v1`, `lithe_native_bind_v2`, and optional presentation or
-  notification hooks (`lithe_native_notify` for `lithe/host/views/notify`).
+  notification hooks (`lithe_native_notify` for `lithe/host/views/notify`,
+  `lithe_native_editor_document` for a [custom editor](#custom-editors)).
   Backend functions still use the existing same-plugin protocol. No raw Core
   handle is exposed.
   Report load failures through the host's unified plugin diagnostics with
@@ -11291,7 +11513,7 @@ backend if it is not running. A tool window is called with its workspace as
 | --- | --- |
 | `event` | `open`. A backend ignores any other event, which a later host may add. |
 | `instance` | Host-chosen string naming this showing of the window |
-| `surface` | `{toolWindowID}` or `{windowID}`: the declaration being shown. In an editor tab, `{toolWindowID, editorTab: {key?}}` with the `key` of [`editor/openView`](#editor-views-of-a-plugin-window) |
+| `surface` | `{toolWindowID}` or `{windowID}`: the declaration being shown. In an editor tab, `{toolWindowID, editorTab: {key?}}` with the `key` of [`editor/openView`](#editor-views-of-a-plugin-window). For a [custom editor](#custom-editors), `{customEditorID, document:{documentID, path}}` |
 | `language` | Interface language tag, such as `en` or `zh-Hans` |
 | `endpoint` | Absolute path of the socket: a Unix domain socket (`AF_UNIX`, `SOCK_STREAM`) on every platform, Windows included |
 

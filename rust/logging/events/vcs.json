@@ -547,7 +547,12 @@
         "cancelled": {
           "type": "bool",
           "required": false,
-          "description": "Present and true when the Git process ended because its request was cancelled"
+          "description": "Present and true when the owner stopped a running command, including an unfinished history cursor"
+        },
+        "close_reason": {
+          "type": "token",
+          "required": false,
+          "description": "Reason the owner closed a history stream, independent of the native exit status"
         },
         "stderr": {
           "type": "text",

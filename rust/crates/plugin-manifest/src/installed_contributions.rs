@@ -7,14 +7,14 @@
 //! and returns what each workbench surface lists: languages, search language
 //! selectors, build systems, debug adapters, VCS providers, output link
 //! matchers, cross-plugin function declarations, tool windows, application
-//! windows, commands, commit actions, agent plugins and the Installed tab
-//! summaries. One manifest that fails validation is reported by its index and
-//! contributes nothing; the others are unaffected.
+//! windows, commands, commit actions, custom editors, file menus, agent plugins
+//! and the Installed tab summaries. One manifest that fails validation is reported by
+//! its index and contributes nothing; the others are unaffected.
 //!
 //! Lists whose order spans plugins (`toolWindows`, `windows`, `toolCommands`,
-//! `commitActions`, `agentPlugins`, `summaries`) are sorted here and name their plugin by
-//! `pluginIndex`. Per-plugin sections keep the order of the request, which is
-//! the host's installed-version selection order.
+//! `commitActions`, `customEditors`, `fileMenus`, `agentPlugins`, `summaries`) are
+//! sorted here and name their plugin by `pluginIndex`. Per-plugin sections keep the
+//! order of the request, which is the host's installed-version selection order.
 
 use super::ui_localization::{decode_ui_localization, has_localizable_ui, UiLocalization};
 use super::*;
@@ -156,6 +156,8 @@ struct Catalog {
     tool_commands: Vec<Ranked>,
     commit_actions: Vec<Ranked>,
     new_items: Vec<Ranked>,
+    custom_editors: Vec<Ranked>,
+    file_menus: Vec<Ranked>,
     agent_plugins: Vec<(String, Value)>,
     summaries: Vec<(String, String, Value)>,
     localizations: Vec<Value>,
@@ -388,6 +390,37 @@ impl Catalog {
                 entry,
             });
         }
+        for editor in &ui.custom_editors {
+            let mut entry = json!(editor);
+            if let Some(title) = ui_localization.and_then(|l| l.custom_editor_title(&editor.id)) {
+                entry["title"] = json!(title);
+            }
+            entry["pluginIndex"] = json!(index);
+            entry["pluginID"] = json!(plugin_id);
+            entry["pluginName"] = json!(manifest.display_name);
+            self.custom_editors.push(Ranked {
+                plugin_id: plugin_id.to_string(),
+                order: editor.order,
+                id: editor.id.clone(),
+                entry,
+            });
+        }
+        for menu in &ui.file_menus {
+            let mut translated = menu.clone();
+            if let Some(strings) = ui_localization {
+                translated.translate(|id| strings.file_menu_item_title(id));
+            }
+            let mut entry = json!(translated);
+            entry["pluginIndex"] = json!(index);
+            entry["pluginID"] = json!(plugin_id);
+            entry["pluginName"] = json!(manifest.display_name);
+            self.file_menus.push(Ranked {
+                plugin_id: plugin_id.to_string(),
+                order: menu.order,
+                id: menu.id.clone(),
+                entry,
+            });
+        }
     }
 
     fn finish(mut self) -> Value {
@@ -399,6 +432,8 @@ impl Catalog {
             &mut self.tool_commands,
             &mut self.commit_actions,
             &mut self.new_items,
+            &mut self.custom_editors,
+            &mut self.file_menus,
         ] {
             list.sort_by(|left, right| {
                 (&left.plugin_id, left.order, &left.id).cmp(&(
@@ -442,6 +477,22 @@ impl Catalog {
             &mut catalog,
             "newItems",
             self.new_items
+                .into_iter()
+                .map(|ranked| ranked.entry)
+                .collect(),
+        );
+        put(
+            &mut catalog,
+            "customEditors",
+            self.custom_editors
+                .into_iter()
+                .map(|ranked| ranked.entry)
+                .collect(),
+        );
+        put(
+            &mut catalog,
+            "fileMenus",
+            self.file_menus
                 .into_iter()
                 .map(|ranked| ranked.entry)
                 .collect(),
@@ -734,6 +785,12 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
         for action in &ui.new_items {
             capabilities.push(capability("newItem", &action.id, &action.title));
         }
+        for editor in &ui.custom_editors {
+            capabilities.push(capability("customEditor", &editor.id, &editor.title));
+        }
+        for item in ui.file_menus.iter().flat_map(|menu| &menu.items) {
+            capabilities.push(capability("fileMenuItem", &item.id, &item.title));
+        }
     }
     for provider in &manifest.vcs_providers {
         capabilities.push(capability(
@@ -757,6 +814,7 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
 /// own.
 fn interfaces(manifest: &DeclarativePluginManifest) -> Vec<Value> {
     let windows = || manifest.ui.iter().flat_map(|ui| &ui.tool_windows);
+    let editors = || manifest.ui.iter().flat_map(|ui| &ui.custom_editors);
     let regions = &manifest.setting_regions;
     // A terminal provider always has a native library body.
     let terminal = manifest
@@ -768,11 +826,13 @@ fn interfaces(manifest: &DeclarativePluginManifest) -> Vec<Value> {
             "nativeView",
             terminal
                 || windows().any(|window| window.native_view.is_some())
+                || editors().any(|editor| editor.native_view.is_some())
                 || regions.iter().any(|region| region.native_view.is_some()),
         ),
         (
             "processView",
             windows().any(|window| window.process_view.is_some())
+                || editors().any(|editor| editor.process_view.is_some())
                 || manifest.ui.iter().any(|ui| !ui.windows.is_empty()),
         ),
         ("web", windows().any(|window| window.web.is_some())),

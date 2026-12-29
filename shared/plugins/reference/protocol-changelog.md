@@ -14,6 +14,8 @@
 
 ## 待合入
 
+- API-29：新增宿主方法 [`run/ensureConfiguration`](../contract/v1/README.md#run-and-debug-sessions)（沿用 `run.start` 权限，`pluginAPIVersion`、`runConfigurationTypes` 与 `litheFunctions` 均保持 0，无新权限或错误码）。插件后端可按自己声明的 `runConfigurationTypes`（顶层 `@plugin` 独立应用或构建系统类型）和字段值请求复用或创建本地运行配置（`.lithe/run/plugin/<pluginID>.local.toml`），由 Core 校验字段 schema、按平台路径规则匹配（优先当前标题栏选中项和 `user:` 配置，跳过禁用与不可用项）并生成带 SHA-256 基线检查的原子 `changes`，复用时保留用户编辑过的名称、参数、环境变量、工作目录与执行前步骤；可选 `select` 刷新并在标题栏选中，可选 `start`（`none` / `run` / `debug`）经宿主统一启动器运行或调试。旧宿主不在 `getCapabilities` 列出该方法并返回 `plugin.host.unavailable`。Core 新增命令 `runConfig.ensurePluginConfiguration`，四语官方 SDK（Rust / Go / Node / Java）同步新增 `run.ensureConfiguration`。
+
 - API-45 的 Agent 会话、记录、用量、资源库和供应商不再由 Core 实现，改由 Agent Manager 模块按[接入协议](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/protocol/README.md)完成。Core 的 `ai.*`、`agents.*`、`agentSessions.*`、`agentUsage.*`、`agentLibrary.*`、`agentProviders.*`、`aiProviders.*` 和 `agentPlans.*` 命令已删除。清单的 `agents` 字段、宿主方法、通知和四语 SDK 不变，版本仍为 0。
 
 - [桌面端 #2231](https://github.com/1lck/Lithe-IDEA/issues/2231)（API-30、API-40）：工作区进程可声明 `placement: "workspace" | "ui"`，默认在工作区所在主机运行。启动模板的 `${os}`、`${arch}` 和 `${pluginDir}` 随进程执行位置解析。四个 SDK 提供运行位置的值或类型。远端调试复用工作区会话传输 stdio 或转发 TCP，保留既有 attach 的 `connection` 绑定。沿用现有宿主方法和协议版本。
@@ -43,6 +45,12 @@
 - API-45：`agents` 0 内的补充（不升版，无新字段）：不带 `convert` 的 [`sessionSources`](../contract/v1/README.md#session-records) 在匹配 `a.jsonl` 时也会读取 gzip 归档 `a.jsonl.gz`（此前只支持 `.jsonl.zst`）。同时存在多份时只读一份，依次优先未压缩、`.zst`、`.gz`。旧 Core 会忽略 `.jsonl.gz`。
 - —：市场索引 `schemaVersion` 0 内的补充（不升版，索引 schema 不变）：市场来源可以在索引旁边附带[依赖列表](../contract/v1/README.md#listed-dependencies) `lithe-plugin-dependencies.json`（[`plugin-dependency-index.schema.json`](../contract/v1/plugin-dependency-index.schema.json)），写明插件最新版本依赖哪些插件。`plugins.marketplace.resolveSource` 新增 `dependenciesURL`（`pinned` 里也有）；`plugins.marketplace.validateIndex` 新增可选输入 `dependencies`，输出的每个插件新增 `dependencies: [{id, name}]`，没有时为空数组。列表或条目损坏只记入 `rejected`，沿用 `plugin.index.*` 错误码。没有新增宿主方法、通知或错误码，四语 SDK 不变。
 
+
+- API-09：`documents/getSnapshot` 新增可选参数 `offset`、`expectedVersion`，用于[分段读取长文档](../contract/v1/README.md#reading-a-long-document)。带 `offset` 时返回从该 UTF-8 字节位置起最多 128 KiB 的一段，并附 `byteCount` 和 `nextOffset`（最后一段为 `null`）；`offset` 大于 0 时必须带第一段的 `expectedVersion`，文本已改变则返回 `plugin.host.versionConflict`。省略两者时行为不变，超过 128 KiB 仍返回 `plugin.host.limitExceeded`。Core 现在检查该方法的参数，`documentID` 为空返回 `plugin.host.invalidParams`，未知选项返回 `plugin.host.unsupportedOption`。自定义编辑器因此可以打开超过 128 KiB 的文件。`litheFunctions` 仍为 0，没有新增方法、权限或错误码；四语 SDK 同步。
+
+- API-04、API-28：新增可选清单字段 [`ui.customEditors[]`](../contract/v1/README.md#custom-editors)（最多 16 个）：插件用 `files` 为文件名或工作区相对路径声明编辑器，主体是 `processView` 或 `nativeView`，需要 `backend`、`documents.read` 和 `onView:<编辑器 ID>`。安装插件不改变打开方式，由用户选用；缓冲区、撤销、未保存状态和保存归宿主。新增宿主方法 `documents/watch`（权限 `documents.read`），事件经 `subscriptions/notify` 送达；`processView` 的 `surface` 新增 `{customEditorID, document}`，原生库新增可选导出 `lithe_native_editor_document`；包内翻译支持 `ui.customEditors.<id>.title`。四语 SDK 同步，`ui`、`nativeUI`、`litheFunctions` 仍为 0，没有新增权限或错误码。旧 Core 以 `plugin.manifest.invalid` 拒绝该字段。
+
+- API-03：新增可选清单字段 [`ui.fileMenus[]`](../contract/v1/README.md#file-menus)（最多 16 个）：插件为 `files` 匹配的文件，在编辑器正文、标签页或项目树的右键菜单里增加菜单项，每项调用一个插件函数，支持一层子菜单。`mode` 默认 `append`，追加在宿主菜单后面；`replace` 用插件的菜单代替，宿主把自己的菜单项收进最后一个子菜单。需要 `backend`，不需要激活事件；包内翻译支持 `ui.fileMenus.<菜单项 ID>.title`。没有新增宿主方法、权限或错误码，`ui` 仍为 0。旧 Core 以 `plugin.manifest.invalid` 拒绝该字段。
 
 ## 按协议查首次出现
 
@@ -242,6 +250,7 @@
 | API-28 | `editor/openView` | 0（`processView` 新增可选参数 `key`） | 2026-12-25 | [#416](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/416) |
 | API-29 | `tests/start` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
 | API-29 | `tests/results` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
+| API-29 | `run/ensureConfiguration` | 0 | 待合入 | [#445](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/445) |
 | API-29 | `build/getOptions` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `build/watchConfiguration` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `lithe/build/prepareRun`（提供者方法） | `litheBuild` 0、1（返回值 `outputEncoding` 可选声明） | 2026-11-20 | [#128](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/128) |

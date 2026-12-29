@@ -85,6 +85,7 @@ public final class Protocol {
     public static final String HOST_WORKSPACE_TRASH = "lithe/host/workspace/trash";
     public static final String HOST_DOCUMENTS_LIST = "lithe/host/documents/list";
     public static final String HOST_DOCUMENTS_GET_SNAPSHOT = "lithe/host/documents/getSnapshot";
+    public static final String HOST_DOCUMENTS_WATCH = "lithe/host/documents/watch";
     public static final String HOST_DOCUMENTS_SAVE = "lithe/host/documents/save";
     public static final String HOST_DOCUMENTS_SAVE_AS = "lithe/host/documents/saveAs";
     public static final String HOST_DOCUMENTS_CLOSE = "lithe/host/documents/close";
@@ -98,6 +99,7 @@ public final class Protocol {
     public static final String HOST_EDITOR_REVEAL = "lithe/host/editor/reveal";
     public static final String HOST_TESTS_START = "lithe/host/tests/start";
     public static final String HOST_TESTS_RESULTS = "lithe/host/tests/results";
+    public static final String HOST_RUN_ENSURE_CONFIGURATION = "lithe/host/run/ensureConfiguration";
     public static final String HOST_WINDOW_SHOW_QUICK_PICK = "lithe/host/window/showQuickPick";
     public static final String HOST_WINDOW_SHOW_INPUT_BOX = "lithe/host/window/showInputBox";
     public static final String HOST_WORKSPACE_REQUEST_TRUST = "lithe/host/workspace/requestTrust";

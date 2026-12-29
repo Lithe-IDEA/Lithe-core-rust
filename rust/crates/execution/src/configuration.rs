@@ -22,6 +22,7 @@ mod copying;
 mod declared;
 mod document;
 mod editing;
+mod ensure;
 mod form;
 mod generation;
 mod launch;
@@ -61,6 +62,7 @@ pub use declared::{
 };
 pub use document::*;
 pub use editing::*;
+pub use ensure::{ensure_plugin_configuration, EnsurePluginConfigurationRequest};
 pub use form::{
     configuration_types, delete_configuration, editor_form, save_configuration,
     ConfigurationTypesRequest, DeleteConfigurationRequest, EditorFormRequest,

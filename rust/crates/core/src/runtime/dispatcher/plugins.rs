@@ -175,6 +175,21 @@ pub(super) fn dispatch(
             payload,
             lithe_plugin_manifest::commit_action_decode_command,
         ),
+        PluginsCommand::CustomEditorsResolve => plugin_response(
+            id,
+            payload,
+            lithe_plugin_manifest::custom_editors_resolve_command,
+        ),
+        PluginsCommand::CustomEditorsChoose => plugin_response(
+            id,
+            payload,
+            lithe_plugin_manifest::custom_editors_choose_command,
+        ),
+        PluginsCommand::FileMenusResolve => plugin_response(
+            id,
+            payload,
+            lithe_plugin_manifest::file_menus_resolve_command,
+        ),
         PluginsCommand::HostApiDescribe => {
             plugin_response(id, payload, lithe_plugin_rpc::host_api::describe_command)
         }

@@ -87,6 +87,15 @@ impl Trace {
 
     /// Records the process outcome; `error` is the runner error returned to the caller.
     pub(super) fn finish(self, error: Option<&CoreError>) {
+        self.finish_with_close_reason(error, None);
+    }
+
+    /// The history stream can outlive the request that started it.
+    pub(super) fn finish_with_close_reason(
+        self,
+        error: Option<&CoreError>,
+        close_reason: Option<&'static str>,
+    ) {
         let outcome = outcome(
             &self.arguments,
             self.exit_code,
@@ -131,6 +140,9 @@ impl Trace {
         }
         if outcome == Outcome::Cancelled {
             fields.insert("cancelled".into(), json!(true));
+        }
+        if let Some(reason) = close_reason {
+            fields.insert("close_reason".into(), json!(reason));
         }
         if outcome == Outcome::Failed {
             if let Some(error) = error {

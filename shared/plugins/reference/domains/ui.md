@@ -8,7 +8,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 清单字段 | `ui.terminalProviders`、`ui.toolWindows`、`ui.windows`、`ui.commands`（可选 `icon`）、`ui.newItems`、`ui.commitActions` |
+| 清单字段 | `ui.terminalProviders`、`ui.toolWindows`、`ui.windows`、`ui.commands`（可选 `icon`）、`ui.newItems`、`ui.commitActions`、`ui.customEditors`、`ui.fileMenus` |
 | 能力版本 | `ui` 0；插件视图的结果形状见 [`plugin-ui.schema.json`](../../contract/v1/plugin-ui.schema.json)，不另带版本号。见[版本对照](../capabilities-and-versions.md#能力版本requires) |
 | 协议 | 网页通过 `functions.*` 调用[插件后端](backend.md)；插件视图由宿主经 `lithe/function/invoke` 按事件调用视图函数，每个结果交给 Core 命令 `plugins.ui.applyResult` 校验；没有窗口的命令通过 `litheFunctions` 0 的 `lithe/host/commands/didRun` 通知后端；`processView` 打开时宿主经 `lithe/function/invoke` 把一个本机套接字的路径交给后端，画面和输入走这条连接 |
 | API 编号 | API-02、03、13、14、17、24，见 [API 总表](../api-catalog.md#现在能用的-api) |
@@ -27,6 +27,8 @@
 - **命令**：最多 128 个，`placements` 非空，取值为 `commandPalette`、`toolbar`、`menu`。带 `toolWindowID` 的命令打开同一插件的一个工具窗口，带 `windowID` 的打开一个独立窗口，两者不能同时写；都省略的命令只通知后端，此时 `toolWindows` 可以为空或省略。
 - **[项目树的新建菜单](../../contract/v1/README.md#new-files-and-directories)** 支持 `ui.newItems`。插件提供名称校验、类型选择和内容，宿主在用户选择的目录下创建一个文件或目录。需要 `project.generate` 和 `workspace.metadata` 等权限。
 - **[提交说明旁边的按钮](../../contract/v1/README.md#staged-changes-and-commit-actions)**：`ui.commitActions[]` 最多 8 个，每个指定一个后端函数。点击时宿主调用它，并给出当前的提交说明；函数返回 `message` 时，宿主把它填进输入框，已有文字则先问用户。函数可以用 `git/stagedChanges` 读取下一次提交的内容，并把它给的 `token` 一起返回，暂存改动变了宿主就不会使用这条说明。
+- **[自定义编辑器](../../contract/v1/README.md#custom-editors)**：`ui.customEditors[]` 最多 16 个，为匹配 `files` 的文件提供编辑器，画在文件自己的标签里；由用户选用，文档仍归宿主。见[编辑器](editor.md)。
+- **[文件的右键菜单](../../contract/v1/README.md#file-menus)**：`ui.fileMenus[]` 最多 16 个，为匹配 `files` 的文件在编辑器正文、标签页或项目树的右键菜单里增加菜单项。默认追加在宿主的菜单后面；`mode: "replace"` 时改为显示插件的菜单，宿主的菜单项收进最后一个子菜单。
 - **网页窗口**：`web.entry` 是包内 `.html` 文件的相对路径，需要 `ui.web` 权限。网页的桥接和生命周期见[网页内容](../../contract/v1/README.md#web-content)。
 - **插件视图**：`view.function` 是插件后端的私有函数，清单需要 `backend`、`ui` 0 和 `ui.contribute` 权限。宿主按事件（`open`、`click`、`change`、`select`、`viewport` 等）调用它，为某个工作区显示的视图调用时带着该窗口的工作区上下文，函数返回整个视图或按节点 ID 的补丁。一个视图最多 512 个界面节点、深度 16、2000 个树项和 8 个画布，每个画布最多 2000 个节点；超出预算或违反界面规则的结果整体拒绝，宿主保留上一版视图并显示错误和重试。工具窗口里不能绑定设置，设置区域里不能放树。设置区域里的工具行带 `choose` 时是该工具的[选择器](../../contract/v1/README.md#tool-rows-and-pickers)。官方 SDK 都用 `view(id, handler)`（Go 是 `View(id, handler)`）声明视图函数（[Node.js](../../sdk/node/README.md#plugin-views)、[Rust](../../sdk/rust/README.md#plugin-views)、[Go](../../sdk/go/README.md#plugin-views)、[Java](../../sdk/java/README.md#plugin-views)）。
 - **没有窗口的命令**：需要 `backend`（清单 `requires`）、`ui.contribute` 和 `backend.launch` 权限，以及 `onCommand:<command-id>` 激活事件。`commands/didRun` 只是事件，不代表命令的业务动作成功。
@@ -45,6 +47,8 @@
 | [设置区域](../../contract/v1/README.md#settings-regions) | 设置页上的插件视图和搜索关键词（`settingRegions`），见[设置](settings.md) |
 | [不打开窗口的命令](../../contract/v1/README.md#backend-only-commands) | 没有工具窗口的命令与 `commands/didRun` |
 | [暂存改动与提交按钮](../../contract/v1/README.md#staged-changes-and-commit-actions) | `ui.commitActions` 的声明、调用和结果，`git/stagedChanges` |
+| [自定义编辑器](../../contract/v1/README.md#custom-editors) | `ui.customEditors` 的声明、匹配和选用，文档归谁，`documents/watch` |
+| [文件的右键菜单](../../contract/v1/README.md#file-menus) | `ui.fileMenus` 的声明、追加与覆盖、调用参数 |
 | [UI 图标](../../contract/v1/README.md#ui-icons) | 宿主图标 ID（如 `{"host": "database"}`）与自带 SVG/PNG |
 | [公共文档、文件和窗口方法](../../contract/v1/README.md#public-document-file-and-window-methods) | 后端弹出的消息 `window/showInformation`、`showWarning`、`showError` |
 | [现有社区商店的窗口](../../contract/v1/README.md#existing-community-store) | 给已有社区包增加宿主绘制视图的步骤 |
@@ -59,6 +63,8 @@
 | [`ui/view-panel.plugin.json`](../../contract/v1/fixtures/ui/view-panel.plugin.json) | 工具窗口和设置区域里的插件视图 |
 | [`ui/process-view.plugin.json`](../../contract/v1/fixtures/ui/process-view.plugin.json) | 工具窗口和独立窗口里插件进程画的视图，以及打开独立窗口的命令 |
 | [`ui/commit-actions.plugin.json`](../../contract/v1/fixtures/ui/commit-actions.plugin.json)、[`ui/commit-action-results.json`](../../contract/v1/fixtures/ui/commit-action-results.json) | 提交说明旁边的两个按钮，以及函数结果的接受和拒绝用例 |
+| [`ui/custom-editor.plugin.json`](../../contract/v1/fixtures/ui/custom-editor.plugin.json) | 为文件提供编辑器 |
+| [`ui/file-menu.plugin.json`](../../contract/v1/fixtures/ui/file-menu.plugin.json) | 文件右键菜单的追加、覆盖和子菜单 |
 | [`ui/view-results.json`](../../contract/v1/fixtures/ui/view-results.json) | `plugins.ui.applyResult` 的接受与拒绝用例：整页视图、补丁、画布颜色、界面规则 |
 | [`backend/backend.plugin.json`](../../contract/v1/fixtures/backend/backend.plugin.json) | 网页窗口调用 `backend` 0 |
 | [`backend/command-backend.plugin.json`](../../contract/v1/fixtures/backend/command-backend.plugin.json) | 不打开窗口的后端命令 |
@@ -78,7 +84,7 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 
 | Item | Value |
 | --- | --- |
-| Manifest fields | `ui.terminalProviders`, `ui.toolWindows`, `ui.windows`, `ui.commands` (optional `icon`), `ui.newItems`, `ui.commitActions` |
+| Manifest fields | `ui.terminalProviders`, `ui.toolWindows`, `ui.windows`, `ui.commands` (optional `icon`), `ui.newItems`, `ui.commitActions`, `ui.customEditors`, `ui.fileMenus` |
 | Capability versions | `ui` 0; the shape of plugin view results is [`plugin-ui.schema.json`](../../contract/v1/plugin-ui.schema.json), which carries no version of its own. See [versions](../capabilities-and-versions.md#capability-versions-requires) |
 | Protocols | Pages call the [plugin backend](backend.md) through `functions.*`; for a plugin view the host calls the view function through `lithe/function/invoke` once per event and passes each result to the Core command `plugins.ui.applyResult`; a command without a window notifies the backend with `lithe/host/commands/didRun` (`litheFunctions` 0); when a `processView` opens, the host gives the backend the path of a local socket through `lithe/function/invoke`, and pictures and input use that connection |
 | API IDs | API-02, 03, 13, 14, 17, 24; see the [API catalog](../api-catalog.md#apis-usable-now) |
@@ -97,6 +103,8 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 - **Commands**: up to 128. `placements` is nonempty and takes `commandPalette`, `toolbar`, or `menu`. A command with `toolWindowID` opens one of the same plugin's tool windows and one with `windowID` an application window, never both. A command with neither only notifies the backend; `toolWindows` may then be empty or omitted.
 - **[New in the project tree](../../contract/v1/README.md#new-files-and-directories)** accepts `ui.newItems`. The plugin supplies choices, validation and content. The host creates a file or directory under the selected folder. Permissions include `project.generate` and `workspace.metadata`.
 - **[Buttons beside the commit message](../../contract/v1/README.md#staged-changes-and-commit-actions)**: up to 8 `ui.commitActions[]`, each naming a backend function. Pressing one calls it with the current message. When it returns a `message`, the host puts it into the field, asking first if the field has text. The function can read what is about to be committed with `git/stagedChanges` and return its `token`; the host then does not use the message once the staged changes have changed.
+- **[Custom editors](../../contract/v1/README.md#custom-editors)**: up to 16 `ui.customEditors[]`, each an editor for the files its `files` match, drawn in the tab of the file. The user chooses it, and the document stays the host's. See [Editor](editor.md).
+- **[Context menu of files](../../contract/v1/README.md#file-menus)**: up to 16 `ui.fileMenus[]` add entries for the files their `files` match, in the text, on the tab or in the project tree. They follow the host's entries; with `mode: "replace"` the plugin's menu is shown instead and the host's entries move into a submenu at the end.
 - **Web windows**: `web.entry` is a package-relative `.html` path and requires the `ui.web` permission. The bridge and lifecycle are in [Web content](../../contract/v1/README.md#web-content).
 - **Plugin views**: `view.function` is a private function of the plugin's backend; the manifest needs `backend`, `ui` 0, and the `ui.contribute` permission. The host calls it once per event (`open`, `click`, `change`, `select`, `viewport`, and so on), with the window's workspace context when the view is shown for a workspace, and it returns a whole view or patches by node ID. A view holds at most 512 UI nodes, depth 16, 2000 tree items and 8 canvases of at most 2000 nodes each; a result over budget or against a surface rule is refused whole, and the host keeps the last view with an error and Retry. A tool window cannot bind settings, and a settings region cannot show a tree. A tool row with `choose` in a settings region is the tool's [picker](../../contract/v1/README.md#tool-rows-and-pickers). All official SDKs declare a view function with `view(id, handler)` (`View(id, handler)` in Go) ([Node.js](../../sdk/node/README.md#plugin-views), [Rust](../../sdk/rust/README.md#plugin-views), [Go](../../sdk/go/README.md#plugin-views), [Java](../../sdk/java/README.md#plugin-views)).
 - **Commands without a window**: require `backend` (in `requires`), `ui.contribute`, and `backend.launch`, plus the `onCommand:<command-id>` activation event. `commands/didRun` is an event; it does not show that the command's business action succeeded.
@@ -115,6 +123,8 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 | [Settings regions](../../contract/v1/README.md#settings-regions) | Plugin views and search keywords on settings pages (`settingRegions`); see [Settings](settings.md) |
 | [Backend-only commands](../../contract/v1/README.md#backend-only-commands) | Commands without a tool window, and `commands/didRun` |
 | [Staged changes and commit actions](../../contract/v1/README.md#staged-changes-and-commit-actions) | How `ui.commitActions` are declared, called and answered, and `git/stagedChanges` |
+| [Custom editors](../../contract/v1/README.md#custom-editors) | How `ui.customEditors` are declared, matched and chosen, who owns the document, and `documents/watch` |
+| [File menus](../../contract/v1/README.md#file-menus) | How `ui.fileMenus` are declared, added or shown instead, and called |
 | [UI icons](../../contract/v1/README.md#ui-icons) | Host icon IDs (such as `{"host": "database"}`) and packaged SVG/PNG |
 | [Public document, file and window methods](../../contract/v1/README.md#public-document-file-and-window-methods) | Backend messages `window/showInformation`, `showWarning`, `showError` |
 | [Existing community store](../../contract/v1/README.md#existing-community-store) | Steps for adding a host-rendered view to an existing community package |
@@ -129,6 +139,8 @@ A plugin can place tool windows and commands in the workbench. The window shell 
 | [`ui/view-panel.plugin.json`](../../contract/v1/fixtures/ui/view-panel.plugin.json) | Plugin views in a tool window and a settings region |
 | [`ui/process-view.plugin.json`](../../contract/v1/fixtures/ui/process-view.plugin.json) | Process views in a tool window and in an application window, and the command that opens the latter |
 | [`ui/commit-actions.plugin.json`](../../contract/v1/fixtures/ui/commit-actions.plugin.json), [`ui/commit-action-results.json`](../../contract/v1/fixtures/ui/commit-action-results.json) | Two buttons beside the commit message, and accepted and refused function results |
+| [`ui/custom-editor.plugin.json`](../../contract/v1/fixtures/ui/custom-editor.plugin.json) | An editor for files |
+| [`ui/file-menu.plugin.json`](../../contract/v1/fixtures/ui/file-menu.plugin.json) | Context menu entries of files: added, replacing, and a submenu |
 | [`ui/view-results.json`](../../contract/v1/fixtures/ui/view-results.json) | Accepted and refused `plugins.ui.applyResult` cases: whole views, patches, canvas colors, surface rules |
 | [`backend/backend.plugin.json`](../../contract/v1/fixtures/backend/backend.plugin.json) | A web window calling `backend` 0 |
 | [`backend/command-backend.plugin.json`](../../contract/v1/fixtures/backend/command-backend.plugin.json) | A backend command without a window |

@@ -1,5 +1,6 @@
 //! Validation of UI contributions: tool windows, web content, plugin views,
-//! docks, application windows, commands and commit actions.
+//! docks, application windows, commands, commit actions, custom editors and file
+//! menus.
 
 use super::*;
 
@@ -19,6 +20,8 @@ impl DeclarativePluginManifest {
             && ui.commands.is_empty()
             && ui.commit_actions.is_empty()
             && ui.new_items.is_empty()
+            && ui.custom_editors.is_empty()
+            && ui.file_menus.is_empty()
             && ui.terminal_providers.is_empty())
             || ui.tool_windows.len() > 64
             || ui.windows.len() > MAX_WINDOWS
@@ -26,7 +29,7 @@ impl DeclarativePluginManifest {
         {
             return Err(invalid(
                 "ui",
-                "UI declares a terminal provider, tool window, window, command, new item or commit action, with at most 64 tool windows, 16 windows and 128 commands.",
+                "UI declares a terminal provider, tool window, window, command, new item, commit action, custom editor or file menu, with at most 64 tool windows, 16 windows and 128 commands.",
             ));
         }
         let prefix = format!("{}.", self.id);
@@ -114,6 +117,18 @@ impl DeclarativePluginManifest {
         )?;
         commit_actions::validate(
             &mut ui.commit_actions,
+            &self.id,
+            self.backend.is_some(),
+            &mut ids,
+        )?;
+        custom_editors::validate(
+            &mut ui.custom_editors,
+            &self.id,
+            self.backend.is_some(),
+            &mut ids,
+        )?;
+        file_menus::validate(
+            &mut ui.file_menus,
             &self.id,
             self.backend.is_some(),
             &mut ids,

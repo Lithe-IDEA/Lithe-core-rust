@@ -386,6 +386,7 @@ impl DeclarativePluginManifest {
                 has_web_window: self.ui.as_ref().is_some_and(|ui| {
                     !ui.terminal_providers.is_empty()
                         || !ui.windows.is_empty()
+                        || !ui.custom_editors.is_empty()
                         || ui.tool_windows.iter().any(|window| {
                             window.web.is_some()
                                 || window.view.is_some()
@@ -408,7 +409,8 @@ impl DeclarativePluginManifest {
                 // when the host asks it for the server's command line; an
                 // exported function starts it when another plugin calls it,
                 // an extension point when another plugin opens a channel, and a
-                // commit action when the user presses its button. None needs a page, command or workspace event.
+                // commit action or a file menu when the user picks it. None
+                // needs a page, command or workspace event.
                 provider_query_trigger: has_generator_options || self
                     .setting_actions
                     .iter()
@@ -427,7 +429,11 @@ impl DeclarativePluginManifest {
                     || self
                         .ui
                         .as_ref()
-                        .is_some_and(|ui| !ui.commit_actions.is_empty() || !ui.new_items.is_empty())
+                        .is_some_and(|ui| {
+                            !ui.commit_actions.is_empty()
+                                || !ui.new_items.is_empty()
+                                || !ui.file_menus.is_empty()
+                        })
                     // Core starts the backend to launch a native session or
                     // index session files.
                     || lithe_plugin_agents::uses_backend(&self.agents),
@@ -685,6 +691,9 @@ impl DeclarativePluginManifest {
             }
             for window in &ui.windows {
                 expected.insert(format!("onView:{}", window.id));
+            }
+            for editor in &ui.custom_editors {
+                expected.insert(format!("onView:{}", editor.id));
             }
             for command in &ui.commands {
                 expected.insert(format!("onCommand:{}", command.id));

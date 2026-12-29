@@ -84,6 +84,9 @@ pub(crate) enum HostParams {
     /// `{ tool, context? }`: a tool ID, and the workspace whose choice of the
     /// tool counts (plan API-23).
     ToolResolve,
+    /// `{ context, documentID, offset?, expectedVersion? }`: the whole text,
+    /// or with `offset` the part that starts there (plan API-09).
+    DocumentSnapshot,
     /// `{ context, documentID, expectedVersion? }` (plan API-11).
     DocumentSave,
     /// `{ context, documentID, target }`: a save to a new file of the same
@@ -91,6 +94,8 @@ pub(crate) enum HostParams {
     DocumentSaveAs,
     /// `{ context, documentID }` (plan API-11).
     DocumentClose,
+    /// `{ context, documentID }`: every change of an open document (plan API-28).
+    DocumentWatch,
     /// `{ context, resource, kind, text?, linkTarget? }`: a new file,
     /// directory or symbolic link below a root (plan API-11).
     WorkspaceCreate,
@@ -114,6 +119,10 @@ pub(crate) enum HostParams {
     /// `{ context, id, title, function, icon?, includeInAll? }`: registers a
     /// custom Search Everywhere provider for a workspace context (plan API-08).
     WorkspaceSearchProvider,
+    /// `{ context, type, buildSystemID?, name?, cwd?, values?, matchFields?, select?, start? }`:
+    /// creates or reuses one of the plugin's own `runConfigurationTypes`
+    /// configurations (plan API-29).
+    RunEnsureConfiguration,
     /// Strict, bounded interactive, presentation and managed-network requests.
     Workflow,
     /// Any object whose `context`, when present, is a well-formed
@@ -380,6 +389,12 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         params: HostParams::Object,
     },
     HostMethod {
+        method: RUN_ENSURE_CONFIGURATION,
+        service: HOST_SERVICE_RUN,
+        permission: Some("run.start"),
+        params: HostParams::RunEnsureConfiguration,
+    },
+    HostMethod {
         method: "lithe/host/debug/start",
         service: "debug",
         permission: Some("debug.start"),
@@ -632,7 +647,15 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         method: "lithe/host/documents/getSnapshot",
         service: "documents",
         permission: Some("documents.read"),
-        params: HostParams::Object,
+        params: HostParams::DocumentSnapshot,
+    },
+    // Plan API-28: a custom editor shows a document it does not own, so it
+    // hears of the changes that others make to it, an undo among them.
+    HostMethod {
+        method: "lithe/host/documents/watch",
+        service: "documents",
+        permission: Some("documents.read"),
+        params: HostParams::DocumentWatch,
     },
     // Plan API-11: saving and closing an open document through its owner,
     // which keeps the document's version, dirty state and undo history.

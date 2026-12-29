@@ -1435,6 +1435,7 @@ version = "0.1.0"
 dependencies = [
  "comrak",
  "html5ever 0.39.0",
+ "lithe-core-rules",
  "lithe-protocol",
  "lithe-text",
  "markup5ever 0.39.0",
@@ -1632,6 +1633,7 @@ name = "lithe-platform-tests"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "lithe-diagnostics",
  "lithe-git",
  "lithe-git-host",
  "lithe-lsp-transport",
@@ -1764,6 +1766,7 @@ version = "0.1.0"
 dependencies = [
  "jsonschema",
  "lithe-build",
+ "lithe-core-rules",
  "lithe-debug",
  "lithe-platform",
  "lithe-plugin-agents",

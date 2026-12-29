@@ -1,9 +1,9 @@
 //! The members of Unix sessions: what a session leader started and did not put
 //! into a session of its own.
 //!
-//! macOS answers through libproc (`proc_listallpids`) and `getsid`, Linux
-//! through the `/proc` file system. No other program, such as `ps`, ever
-//! runs. Windows has no sessions; a job object holds what a process started.
+//! macOS lists PIDs through libproc and Linux through `/proc`. Both query
+//! session IDs with `getsid` without running another program such as `ps`.
+//! Windows has no sessions; a job object holds what a process started.
 
 use std::collections::HashSet;
 
@@ -37,6 +37,13 @@ fn parse_linux_session(line: &str) -> Option<u32> {
     after_name.split_whitespace().nth(3)?.parse().ok()
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn process_session(pid: libc::pid_t) -> Option<(u32, u32)> {
+    // SAFETY: getsid only queries a numeric process ID and takes no pointers.
+    let session = unsafe { libc::getsid(pid) };
+    (session > 0).then_some((pid as u32, session as u32))
+}
+
 #[cfg(target_os = "macos")]
 mod system {
     /// `(process ID, session ID)` of every process.
@@ -54,11 +61,7 @@ mod system {
         pids.truncate(usize::try_from(filled).unwrap_or(0));
         pids.into_iter()
             .filter(|pid| *pid > 0)
-            .filter_map(|pid| {
-                // SAFETY: getsid has no memory-safety preconditions.
-                let session = unsafe { libc::getsid(pid) };
-                (session > 0).then_some((pid as u32, session as u32))
-            })
+            .filter_map(super::process_session)
             .collect()
     }
 }
@@ -74,10 +77,15 @@ mod system {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::pid_t>().ok())
+            .filter(|pid| *pid > 0)
             .filter_map(|pid| {
-                let line = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-                Some((pid, parse_linux_session(&line)?))
+                // Avoid opening a stat file per process on every tree cleanup.
+                // Keep the procfs lookup for hosts that restrict getsid.
+                super::process_session(pid).or_else(|| {
+                    let line = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                    Some((pid as u32, parse_linux_session(&line)?))
+                })
             })
             .collect()
     }

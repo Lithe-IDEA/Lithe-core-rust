@@ -195,6 +195,7 @@
 | --- | --- | --- |
 | `credentials/get`、`credentials/set`、`credentials/delete` | `credentials.store` | 插件私有的密钥，存在平台的密钥库里，不在状态目录或插件包中；`key` 是 1–128 个字母、数字、`.`、`_`、`:`、`-`，密钥最多 16 KiB；卸载插件时删除 |
 | `documents/list`、`documents/getSnapshot`、`editor/getActive`、`editor/getSelections` | `documents.read` | 列出打开的文档，读编辑器里未保存的内容、当前标签页和选区 |
+| `documents/watch` | `documents.read` | 订阅一个已打开文档的变化，事件经 `subscriptions/notify` 送达 |
 | `editor/applyEdits`、`editor/replaceSelections`、`editor/insertText` | `editor.edit` | 带 `expectedVersion` 的编辑；一批编辑是一次原子操作、一步撤销 |
 | `documents/save`、`documents/saveAs`、`documents/close` | `documents.save` | 保存、另存为、关闭打开的文档；关闭前先保存，从不丢弃用户的修改 |
 | `workspace/readDirectory`、`workspace/stat`、`workspace/readFile` | `workspace.files.read` | 读磁盘上的目录和文件 |
@@ -538,6 +539,7 @@ The host opens a set of public methods, each group behind a permission. `getCapa
 | --- | --- | --- |
 | `credentials/get`, `credentials/set`, `credentials/delete` | `credentials.store` | Secrets private to the plugin, kept in the platform's secret store, never in the state directory or the package; a `key` is 1 to 128 letters, digits, `.`, `_`, `:`, or `-`, a secret is at most 16 KiB; deleted when the plugin is uninstalled |
 | `documents/list`, `documents/getSnapshot`, `editor/getActive`, `editor/getSelections` | `documents.read` | List open documents; read unsaved editor content, the active tab, and selections |
+| `documents/watch` | `documents.read` | Follow changes of one open document; events arrive through `subscriptions/notify` |
 | `editor/applyEdits`, `editor/replaceSelections`, `editor/insertText` | `editor.edit` | Edits with `expectedVersion`; a batch is one atomic operation and one undo step |
 | `documents/save`, `documents/saveAs`, `documents/close` | `documents.save` | Save, save as, and close an open document; a close saves first and never discards the user's edits |
 | `workspace/readDirectory`, `workspace/stat`, `workspace/readFile` | `workspace.files.read` | Read directories and files on disk |

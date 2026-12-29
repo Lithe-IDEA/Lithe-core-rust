@@ -87,7 +87,7 @@ pub use git::{Git, GitRepository, GitWorktree, StagedChanges, StagedFile, Staged
 pub use host::{
     Ai, Browser, Clipboard, Credentials, Documents, Editor, Event, Functions, Host, HostFolder,
     HostPath, Network, Output, Preview, ProcessRoot, Progress, RecentProject, RecentProjectEntry,
-    RecentProjectsCapacity, RecentProjectsChange, RecentProjectsList, RecentProjectsOperation,
+    RecentProjectsCapacity, RecentProjectsChange, RecentProjectsList, RecentProjectsOperation, Run,
     StatusBar, Subscription, Subscriptions, Terminal, Tests, Views, Window, Workspace,
     WorkspaceContext,
 };

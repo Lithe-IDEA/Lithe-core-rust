@@ -255,6 +255,8 @@ fn preserves_committed_outcome(command: &CoreCommand) -> bool {
             | CoreCommand::Lsp(
                 LspCommand::DestroyServer
                     | LspCommand::StopServer
+                    // The host needs the submission receipt to cancel the pending backend call.
+                    | LspCommand::FunctionRequest
                     | LspCommand::WaitEvents
                     | LspCommand::PollEvents
             )
@@ -1183,6 +1185,7 @@ mod tests {
             CoreCommand::Workspace(crate::protocol::WorkspaceCommand::PublishPluginSettings),
             CoreCommand::Lsp(LspCommand::DestroyServer),
             CoreCommand::Lsp(LspCommand::StopServer),
+            CoreCommand::Lsp(LspCommand::FunctionRequest),
             CoreCommand::Lsp(LspCommand::WaitEvents),
             CoreCommand::Lsp(LspCommand::PollEvents),
         ] {

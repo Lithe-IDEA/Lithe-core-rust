@@ -542,7 +542,28 @@ export interface Host {
   /** Permission `documents.read`, and `documents.save` for `save`, `saveAs` and `close`. */
   readonly documents: {
     list: ScopedOptional<JsonObject, { documents: DocumentSummary[] }>;
-    getSnapshot: Scoped<{ documentID: string }, { document: DocumentSummary; text: string }>;
+    /**
+     * The document's text, unsaved changes included. A text over 128 KiB is
+     * read in parts: with `offset`, in UTF-8 bytes from 0, the answer adds
+     * `byteCount` and `nextOffset`, null after the last part. Later parts also
+     * take `expectedVersion`, the version of the first; a changed text is
+     * `plugin.host.versionConflict`.
+     */
+    getSnapshot: Scoped<
+      { documentID: string; offset?: number; expectedVersion?: number },
+      { document: DocumentSummary; text: string; byteCount?: number; nextOffset?: number | null }
+    >;
+    /**
+     * Follows an open document, whoever changes it. Every event is
+     * `{ document }`, its summary; the last one is `{ closed: true }`. Read the
+     * text of a new version with `getSnapshot`.
+     */
+    watch(
+      context: ContextReference,
+      params: { documentID: string },
+      onEvent: SubscriptionHandler,
+      options?: HostRequestOptions,
+    ): Promise<Subscription>;
     /**
      * Writes the document's current text. A file changed on disk is
      * `plugin.host.diskChanged`, and nothing is written.
@@ -720,6 +741,22 @@ export interface Host {
   readonly tests: {
     start: Scoped<(({buildSystemID: string; root: string} & ({project?: string; target?: never} | {project: string; target: string})) | {runner: string; project?: string; data?: unknown; filters?: ('suite'|'case')[]}) & {suite?: string; case?: string; onFinish: string}, {runID: string}>;
     results: Scoped<{runID: string; offset?: number}, {tests: {project?: string; suite: string; case: string; status: string}[]; nextOffset?: number}>;
+  };
+  /** Permission `run.start` (API-29): reuse or create a local configuration of this plugin's own declared `runConfigurationTypes`. */
+  readonly run: {
+    ensureConfiguration: Scoped<{
+      type: string;
+      buildSystemID?: string;
+      name?: string;
+      cwd?: string;
+      values?: Record<string, string | boolean | readonly string[]>;
+      matchFields?: readonly string[];
+      select?: boolean;
+      start?: 'none' | 'run' | 'debug';
+    }, {
+      configurationID: string;
+      created: boolean;
+    }>;
   };
   /** Permission `window.messages`. `selectedIndex` is zero-based, or null on dismissal. */
   readonly window: {
@@ -1492,7 +1529,7 @@ export const HOST_METHODS: Readonly<Record<
   | 'workspaceReadDirectory'
   | 'workspaceStat' | 'workspaceReadFile' | 'workspaceWatch' | 'workspaceFindFiles' | 'workspaceFindText' | 'workspaceRegisterSearchProvider'
   | 'workspaceCreate' | 'workspaceRename' | 'workspaceCopy' | 'workspaceTrash'
-  | 'documentsList' | 'documentsGetSnapshot' | 'documentsSave' | 'documentsSaveAs' | 'documentsClose'
+  | 'documentsList' | 'documentsGetSnapshot' | 'documentsWatch' | 'documentsSave' | 'documentsSaveAs' | 'documentsClose'
   | 'testsStart' | 'testsResults'
   | 'editorRegisterActions' | 'editorGetActive'
   | 'editorGetSelections' | 'editorApplyEdits' | 'editorReplaceSelections' | 'editorInsertText'

@@ -269,7 +269,7 @@ pub struct DeclaredValueError {
 
 impl DeclaredField {
     /// The value of a new configuration.
-    fn initial(&self) -> Value {
+    pub(super) fn initial(&self) -> Value {
         if let Some(value) = &self.default {
             return value.clone();
         }
@@ -309,13 +309,22 @@ impl DeclaredField {
 }
 
 impl DeclaredRunType {
-    fn field(&self, id: &str) -> Option<&DeclaredField> {
+    /// Whether this declared run type supports launching a debug session.
+    pub(super) fn supports_debug(&self) -> bool {
+        self.launcher
+            .as_ref()
+            .and_then(|launcher| launcher.get("debugConfigurationType"))
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.is_empty())
+    }
+
+    pub(super) fn field(&self, id: &str) -> Option<&DeclaredField> {
         self.fields.iter().find(|field| field.id == id)
     }
 
     /// Whether `field` is shown for `values`, keyed by declared field ID; a
     /// missing value is the field's initial one.
-    fn visible(&self, field: &DeclaredField, values: &Map<String, Value>) -> bool {
+    pub(super) fn visible(&self, field: &DeclaredField, values: &Map<String, Value>) -> bool {
         let Some(condition) = &field.visible_when else {
             return true;
         };
@@ -487,6 +496,121 @@ impl DeclaredRunType {
             }
         }
         Ok((stored, errors))
+    }
+
+    /// Checks programmatic values keyed by declared field ID (without the
+    /// `field:` editor prefix) and returns the normalized stored values map
+    /// along with any field validation errors. Unknown field IDs or wrong JSON
+    /// types are reported as `invalidValue` on that field ID so host RPC
+    /// callers receive structured `plugin.host.invalidParams` diagnostics.
+    pub(super) fn store_programmatic(
+        &self,
+        root: &Path,
+        input: &Map<String, Value>,
+    ) -> (Map<String, Value>, Vec<FieldError>) {
+        let mut errors = Vec::new();
+        for key in input.keys() {
+            if self.field(key).is_none() {
+                errors.push(FieldError::new(key.clone(), "unknownField"));
+            }
+        }
+        if !errors.is_empty() {
+            return (Map::new(), errors);
+        }
+        let mut current = Map::new();
+        for field in &self.fields {
+            let value = match input.get(&field.id) {
+                None | Some(Value::Null) => field.initial(),
+                Some(value) => value.clone(),
+            };
+            let fits = match field.kind {
+                DeclaredFieldKind::Checkbox => value.is_boolean(),
+                DeclaredFieldKind::Choice => value
+                    .as_str()
+                    .is_some_and(|text| field.choices.iter().any(|choice| choice.value == text)),
+                DeclaredFieldKind::Arguments => value
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_string)),
+                DeclaredFieldKind::Text
+                | DeclaredFieldKind::File
+                | DeclaredFieldKind::Directory => value.is_string(),
+            };
+            if !fits {
+                errors.push(FieldError::new(field.id.clone(), "invalidValue"));
+                continue;
+            }
+            current.insert(field.id.clone(), value);
+        }
+        if !errors.is_empty() {
+            return (Map::new(), errors);
+        }
+        let mut stored = Map::new();
+        for field in &self.fields {
+            if !self.visible(field, &current) {
+                continue;
+            }
+            let value = &current[&field.id];
+            let saved = match field.kind {
+                DeclaredFieldKind::Checkbox | DeclaredFieldKind::Choice => Some(value.clone()),
+                DeclaredFieldKind::Arguments => {
+                    let arguments = value
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>();
+                    let error = if arguments.is_empty() && field.required {
+                        Some("required")
+                    } else {
+                        process::arguments_limit_error(
+                            &arguments,
+                            MAX_VALUE_ARGUMENTS,
+                            MAX_VALUE_BYTES,
+                        )
+                    };
+                    match error {
+                        Some(code) => {
+                            errors.push(FieldError::new(field.id.clone(), code));
+                            None
+                        }
+                        None => Some(json!(arguments)),
+                    }
+                }
+                DeclaredFieldKind::Text
+                | DeclaredFieldKind::File
+                | DeclaredFieldKind::Directory => {
+                    let text = value.as_str().unwrap_or_default().trim();
+                    let checked = if text.is_empty() {
+                        if field.required {
+                            Err("required")
+                        } else {
+                            Ok(String::new())
+                        }
+                    } else {
+                        match field.kind {
+                            DeclaredFieldKind::File => super::form::stored_file(root, text, false),
+                            DeclaredFieldKind::Directory => {
+                                super::form::stored_directory(root, text)
+                            }
+                            _ => process::text_error(text, MAX_VALUE_BYTES)
+                                .map_or_else(|| Ok(text.to_string()), Err),
+                        }
+                    };
+                    match checked {
+                        Ok(text) => Some(json!(text)),
+                        Err(code) => {
+                            errors.push(FieldError::new(field.id.clone(), code));
+                            None
+                        }
+                    }
+                }
+            };
+            if let Some(saved) = saved {
+                stored.insert(field.id.clone(), saved);
+            }
+        }
+        (stored, errors)
     }
 
     /// The values a launch of an entry with the saved `values` uses, in
