@@ -10,13 +10,14 @@ use crate::contracts::{
     GitReferenceResponse, GitReferencesResponse,
 };
 pub(crate) use lithe_core_rules::workbench::{DEFAULT_MAX_HISTORY_COMMITS, MAX_LOG_COMMITS};
+use lithe_git_host::{OutputShutdown, ProcessTree};
 use lithe_protocol::{cancellation, CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{hash_map::RandomState, HashSet};
 use std::hash::BuildHasher;
 use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, ChildStderr, ChildStdout, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Mutex, OnceLock};
@@ -30,6 +31,7 @@ const DEFAULT_BRANCH_FALLBACKS: [&str; 2] = ["main", "master"];
 const HISTORY_CURSOR_IDLE_TTL: Duration = Duration::from_secs(120);
 const HISTORY_CURSOR_REAPER_INTERVAL: Duration = Duration::from_secs(1);
 const HISTORY_PAGE_DEADLINE: Duration = Duration::from_secs(30);
+const HISTORY_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const HISTORY_STREAM_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_HISTORY_SESSIONS: usize = 8;
 /// Largest page `git.historyLocate` accepts; keeps one locate response bounded.
@@ -468,8 +470,9 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
         )?;
         if let Some(token) = token {
             let matches = session.replay_prefix(token, deadline)?;
-            cancellation::check()?;
+            session.check_page(deadline)?;
             if !matches {
+                session.close_reason = "history_changed";
                 return Ok(empty_history_page(true));
             }
         }
@@ -483,17 +486,14 @@ pub fn history_page(request: GitHistoryPageRequest) -> Result<GitHistoryPageResp
     let page = session.read_page(limit, deadline);
     match page {
         Ok((commits, has_more, limit_reached)) => {
+            session.check_page(deadline)?;
             let next_cursor = has_more.then(|| session.cursor.clone());
-            let resume_token = if has_more {
-                cancellation::check()?;
-                session.resume_token()
-            } else {
-                None
-            };
+            let resume_token = has_more.then(|| session.resume_token()).flatten();
             if has_more {
                 session.last_access = Instant::now();
                 lease.store(session)?;
             } else {
+                session.close_reason = "limit_reached";
                 drop(session);
             }
             Ok(GitHistoryPageResponse {
@@ -841,7 +841,9 @@ pub fn close_history_cursor(
         registry.sessions.remove(&request.cursor)
     };
     let closed = session.is_some();
-    drop(session);
+    if let Some(mut session) = session {
+        session.close_reason = "explicit_close";
+    }
     Ok(GitHistoryCursorCloseResponse { closed })
 }
 
@@ -859,7 +861,9 @@ struct HistorySession {
     reference: Option<String>,
     /// Prevents a continuation from silently switching traversal policies.
     order: HistoryOrder,
-    child: Option<Child>,
+    local: Option<HistoryProcess>,
+    /// Why the owner is releasing an unfinished stream, independent of the exit code.
+    close_reason: &'static str,
     /// Simulates a failed wait without spawning or reaping an OS process.
     #[cfg(test)]
     wait_error: Option<std::io::Error>,
@@ -1072,7 +1076,8 @@ impl HistorySession {
                 reference,
                 order,
                 remote: Some(remote),
-                child: None,
+                local: None,
+                close_reason: "read_aborted",
                 #[cfg(test)]
                 wait_error: None,
                 receiver: None,
@@ -1087,7 +1092,7 @@ impl HistorySession {
                 trace: Some(trace),
             });
         }
-        let (child, stdout, mut stderr) = match spawn_history_process(&root, &arguments) {
+        let (local, stdout, mut stderr) = match spawn_history_process(&root, &arguments) {
             Ok(process) => process,
             Err(error) => {
                 trace.finish(Some(&error));
@@ -1122,7 +1127,8 @@ impl HistorySession {
             root,
             reference,
             order,
-            child: Some(child),
+            local: Some(local),
+            close_reason: "read_aborted",
             #[cfg(test)]
             wait_error: None,
             receiver: Some(receiver),
@@ -1227,17 +1233,11 @@ impl HistorySession {
                     return Ok(Some(commit));
                 }
             }
-            self.finish_process(false)?;
+            self.finish_process(Some(deadline))?;
             return Ok(None);
         }
         loop {
-            cancellation::check()?;
-            if Instant::now() >= deadline {
-                return Err(CoreError::new(
-                    ErrorCode::ProcessFailed,
-                    "Git history page timed out",
-                ));
-            }
+            self.check_page(deadline)?;
             let message = self
                 .receiver
                 .as_ref()
@@ -1247,7 +1247,10 @@ impl HistorySession {
                         "Git history stream was unavailable",
                     )
                 })?
-                .recv_timeout(HISTORY_STREAM_POLL_INTERVAL);
+                .recv_timeout(
+                    HISTORY_STREAM_POLL_INTERVAL
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
             match message {
                 Ok(HistoryStreamMessage::Line(line)) => {
                     if let Some(commit) = parse_commit(&line) {
@@ -1262,7 +1265,7 @@ impl HistorySession {
                     .with_details(details));
                 }
                 Ok(HistoryStreamMessage::End) | Err(RecvTimeoutError::Disconnected) => {
-                    self.finish_process(false)?;
+                    self.finish_process(Some(deadline))?;
                     return Ok(None);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -1270,13 +1273,62 @@ impl HistorySession {
         }
     }
 
-    fn finish_process(&mut self, terminate: bool) -> Result<(), CoreError> {
+    /// Capture the first error here. A second check after a request deadline
+    /// reports cancellation because the first check set the cancellation flag.
+    fn check_page(&mut self, deadline: Instant) -> Result<(), CoreError> {
+        if let Err(error) = cancellation::check() {
+            self.close_reason = match error.code {
+                ErrorCode::TimedOut => "request_timeout",
+                _ => "request_cancelled",
+            };
+            return Err(error);
+        }
+        if Instant::now() >= deadline {
+            self.close_reason = "page_timeout";
+            return Err(CoreError::new(
+                ErrorCode::TimedOut,
+                "Git history page timed out",
+            ));
+        }
+        Ok(())
+    }
+
+    /// EOF only ends stdout. The child may still run, or a descendant may
+    /// hold stderr. Keep the caller's cancellation scope on this thread.
+    fn wait_for_exit(&mut self, deadline: Instant) -> Result<(), CoreError> {
+        let mut pause = exit_backoff(deadline);
+        loop {
+            self.check_page(deadline)?;
+            let Some(local) = &mut self.local else {
+                return Ok(());
+            };
+            if let Some(status) = local.child.try_wait().map_err(history_wait_error)? {
+                // A known Git failure wins over any later cancellation. The
+                // cleanup path still drains the queued diagnostic bytes.
+                if !status.success() || self.readers_finished() {
+                    return Ok(());
+                }
+            }
+            pause();
+        }
+    }
+
+    fn readers_finished(&self) -> bool {
+        self.stdout_reader
+            .as_ref()
+            .is_none_or(JoinHandle::is_finished)
+            && self
+                .stderr_reader
+                .as_ref()
+                .is_none_or(JoinHandle::is_finished)
+    }
+
+    fn finish_process(&mut self, deadline: Option<Instant>) -> Result<(), CoreError> {
         if self.finished {
             return Ok(());
         }
         self.finished = true;
-        self.receiver.take();
-        let mut trace = self.trace.take();
+        let trace = self.trace.take();
         if let Some(remote) = self.remote.take() {
             if let Some(mut trace) = trace {
                 let error = match remote.exit() {
@@ -1290,84 +1342,85 @@ impl HistorySession {
             }
             return Ok(());
         }
-        let wait_result = self.child.take().map(|mut child| {
-            if terminate {
-                if let Err(error) = child.kill() {
-                    // An already reaped child is expected; other cleanup failures are distinct.
-                    if !matches!(child.try_wait(), Ok(Some(_))) {
-                        lithe_diagnostics::core_events::recovery_failed(
-                            "vcs.history.cleanup_failed",
-                            "kill",
-                            &format!("{:?}", error.kind()),
-                            "io",
-                        );
-                    }
-                }
-            }
-            child.wait()
-        });
+
+        let first_error = deadline.and_then(|end| self.wait_for_exit(end).err());
+        let cleanup_end = Instant::now() + HISTORY_CLEANUP_TIMEOUT;
+        // Observe a natural exit before disconnecting the reader. Closing the
+        // pipe first may itself cause Git to exit with a write error.
+        let (stopping, wait_result) = if let Some(mut local) = self.local.take() {
+            let observed = local.child.try_wait();
+            self.receiver.take();
+            (
+                !matches!(observed, Ok(Some(_))),
+                Some(local.reap(observed, cleanup_end)),
+            )
+        } else {
+            (false, None)
+        };
         #[cfg(test)]
         let wait_result = wait_result.or_else(|| self.wait_error.take().map(Err));
-        let status = match wait_result {
-            None => return Ok(()),
-            Some(Ok(status)) => status,
-            Some(Err(error)) => {
-                let error = CoreError::new(
-                    ErrorCode::ProcessFailed,
-                    "Could not read Git history status",
-                )
-                .with_details(error.to_string());
-                if let Some(trace) = trace {
-                    trace.finish(Some(&error));
-                }
-                return Err(error);
-            }
+        let Some(wait_result) = wait_result else {
+            return Ok(());
         };
+        let mut pause = exit_backoff(cleanup_end);
+        while !self.readers_finished() && Instant::now() < cleanup_end {
+            pause();
+        }
         if let Some(reader) = self.stdout_reader.take() {
-            if reader.join().is_err() {
-                lithe_diagnostics::core_events::recovery_failed(
-                    "vcs.history.cleanup_failed",
-                    "stdout-reader",
-                    "reader_panicked",
-                    "thread",
-                );
-            }
+            join_reader(reader, "stdout-reader");
         }
         let stderr = self
             .stderr_reader
             .take()
-            .and_then(|reader| match reader.join() {
-                Ok(bytes) => Some(bytes),
-                Err(_) => {
-                    lithe_diagnostics::core_events::recovery_failed(
-                        "vcs.history.cleanup_failed",
-                        "stderr-reader",
-                        "reader_panicked",
-                        "thread",
-                    );
-                    None
-                }
-            })
+            .and_then(|reader| join_reader(reader, "stderr-reader"))
             .unwrap_or_default();
-        if let Some(mut trace) = trace.take() {
+        let status = match wait_result {
+            Ok(status) => status,
+            Err(error) => {
+                let error = history_wait_error(error);
+                if let Some(trace) = trace {
+                    trace.finish(Some(&error));
+                }
+                if let Some(first) = first_error {
+                    lithe_diagnostics::core_events::core_failed(
+                        "vcs.history.cleanup_failed",
+                        "wait",
+                        &error,
+                    );
+                    return Err(first);
+                }
+                return Err(error);
+            }
+        };
+        // A failed exit observed after cancellation must not turn an aborted
+        // read into a second, contradictory Git failure.
+        let interrupted = matches!(
+            self.close_reason,
+            "page_timeout" | "request_timeout" | "request_cancelled"
+        );
+        let error = if stopping || (interrupted && !status.success()) {
+            Some(closed_cursor())
+        } else if status.success() {
+            None
+        } else {
+            Some(history_failure(&stderr))
+        };
+        if let Some(mut trace) = trace {
             trace.observe(status.code(), &stderr);
-            // A signal after `terminate` is the kill above, not a Git failure.
-            let error = if status.success() {
-                None
-            } else if terminate && status.code().is_none() {
-                Some(closed_cursor())
-            } else {
-                Some(history_failure(&stderr))
-            };
-            trace.finish(error.as_ref());
+            let closing = stopping || interrupted || (deadline.is_none() && status.success());
+            trace.finish_with_close_reason(error.as_ref(), closing.then_some(self.close_reason));
         }
-        validate_history_exit(status, &stderr, terminate)
+        // Drop owns no page to fail. The trace still carries an observed
+        // natural failure when a cursor is abandoned after Git has exited.
+        first_error
+            .or(error.filter(|_| deadline.is_some()))
+            .map_or(Ok(()), Err)
     }
 }
 
 impl Drop for HistorySession {
     fn drop(&mut self) {
-        if let Err(error) = self.finish_process(true) {
+        if let Err(error) = self.finish_process(None) {
             // This owner stops the cursor without failing the completed page.
             lithe_diagnostics::core_events::core_failed(
                 "vcs.history.cleanup_failed",
@@ -1405,17 +1458,6 @@ fn read_history_stream(stdout: impl Read, sender: SyncSender<HistoryStreamMessag
     }
 }
 
-fn validate_history_exit(
-    status: ExitStatus,
-    stderr: &[u8],
-    terminated: bool,
-) -> Result<(), CoreError> {
-    if status.success() || terminated {
-        return Ok(());
-    }
-    Err(history_failure(stderr))
-}
-
 /// The error a nonzero `git log` exit returns, local or remote.
 pub(super) fn history_failure(stderr: &[u8]) -> CoreError {
     CoreError::new(ErrorCode::ProcessFailed, "Git history failed")
@@ -1427,36 +1469,127 @@ fn closed_cursor() -> CoreError {
     CoreError::new(ErrorCode::Cancelled, "Git history cursor closed")
 }
 
-/// Starts the local `git log`; read-only, so optional index refreshes stay off.
+/// Git and its readers usually finish just after EOF or a stop signal. Only
+/// a slow exit should pay the full cancellation polling interval.
+fn exit_backoff(deadline: Instant) -> impl FnMut() {
+    let mut delay = Duration::from_micros(100);
+    move || {
+        thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+        delay = (delay * 2).min(HISTORY_STREAM_POLL_INTERVAL);
+    }
+}
+
+/// Own both readers' shutdown signal and the entire tree, including writers
+/// that outlive the Git process.
+struct HistoryProcess {
+    child: Child,
+    tree: ProcessTree,
+    output: OutputShutdown,
+}
+
+impl HistoryProcess {
+    fn reap(
+        &mut self,
+        observed: std::io::Result<Option<ExitStatus>>,
+        end: Instant,
+    ) -> std::io::Result<ExitStatus> {
+        if !matches!(observed, Ok(Some(_))) {
+            cleanup_result("kill", self.tree.kill());
+        }
+        cleanup_result("pipes", self.output.close());
+        // The process may already have exited while the pipes were closing.
+        let mut status = match observed {
+            Ok(None) => self.child.try_wait(),
+            other => other,
+        };
+        let mut pause = exit_backoff(end);
+        while matches!(status, Ok(None)) {
+            if Instant::now() >= end {
+                status = Err(std::io::ErrorKind::TimedOut.into());
+                break;
+            }
+            pause();
+            status = self.child.try_wait();
+        }
+        // Reap the root first: on Unix even a zombie counts as a live member.
+        cleanup_result(
+            "tree",
+            self.tree
+                .terminate(end.saturating_duration_since(Instant::now())),
+        );
+        status.map(|exit| exit.expect("the root was reaped"))
+    }
+}
+
+fn cleanup_result(stage: &str, result: std::io::Result<()>) {
+    if let Err(error) = result {
+        lithe_diagnostics::core_events::recovery_failed(
+            "vcs.history.cleanup_failed",
+            stage,
+            &format!("{:?}", error.kind()),
+            "io",
+        );
+    }
+}
+
+fn join_reader<T>(reader: JoinHandle<T>, stage: &str) -> Option<T> {
+    let reason = if reader.is_finished() {
+        match reader.join() {
+            Ok(value) => return Some(value),
+            Err(_) => "reader_panicked",
+        }
+    } else {
+        "reader_timeout"
+    };
+    lithe_diagnostics::core_events::recovery_failed(
+        "vcs.history.cleanup_failed",
+        stage,
+        reason,
+        "thread",
+    );
+    None
+}
+
+fn history_wait_error(error: std::io::Error) -> CoreError {
+    CoreError::new(
+        ErrorCode::ProcessFailed,
+        "Could not read Git history status",
+    )
+    .with_details(error.to_string())
+}
+
+/// Starts the local read-only walk with interruptible output pipes.
 fn spawn_history_process(
     root: &str,
     arguments: &[String],
-) -> Result<(Child, ChildStdout, ChildStderr), CoreError> {
-    let mut child = git_process()?
+) -> Result<(HistoryProcess, impl Read + Send, impl Read + Send), CoreError> {
+    let failed = |error: std::io::Error| {
+        CoreError::new(ErrorCode::ProcessStartFailed, "Could not start Git history")
+            .with_details(error.to_string())
+    };
+    let output = OutputShutdown::new().map_err(failed)?;
+    let (stdout, out) = output.pipe().map_err(failed)?;
+    let (stderr, err) = output.pipe().map_err(failed)?;
+    let mut command = git_process()?;
+    command
         .args(arguments)
         .current_dir(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            CoreError::new(ErrorCode::ProcessStartFailed, "Could not start Git history")
-                .with_details(error.to_string())
-        })?;
-    let stdout = child.stdout.take().ok_or_else(|| {
-        CoreError::new(
-            ErrorCode::ProcessFailed,
-            "Git history stdout was unavailable",
-        )
-    })?;
-    let stderr = child.stderr.take().ok_or_else(|| {
-        CoreError::new(
-            ErrorCode::ProcessFailed,
-            "Git history stderr was unavailable",
-        )
-    })?;
-    Ok((child, stdout, stderr))
+        .stdout(out)
+        .stderr(err);
+    ProcessTree::prepare(&mut command);
+    let mut child = command.spawn().map_err(failed)?;
+    let tree = ProcessTree::adopt(&mut child).map_err(failed)?;
+    Ok((
+        HistoryProcess {
+            child,
+            tree,
+            output,
+        },
+        stdout,
+        stderr,
+    ))
 }
 
 fn validate_reference(reference: Option<&str>) -> Result<(), CoreError> {
@@ -1533,6 +1666,10 @@ fn take_expired_history_sessions(
     cursors
         .into_iter()
         .filter_map(|cursor| registry.sessions.remove(&cursor))
+        .map(|mut session| {
+            session.close_reason = "idle_expired";
+            session
+        })
         .collect()
 }
 
@@ -1573,7 +1710,8 @@ fn reserve_history_session_slot_from(
                 "Too many Git history sessions are active",
             ));
         };
-        if let Some(session) = registry.sessions.remove(&cursor) {
+        if let Some(mut session) = registry.sessions.remove(&cursor) {
+            session.close_reason = "evicted";
             evicted.push(session);
         }
     }
@@ -2535,7 +2673,8 @@ mod tests {
             root: "/test/repository".to_string(),
             reference: None,
             order: super::HistoryOrder::default(),
-            child: None,
+            local: None,
+            close_reason: "read_aborted",
             wait_error: None,
             receiver: None,
             stdout_reader: None,
@@ -2548,6 +2687,14 @@ mod tests {
             finished: true,
             trace: None,
         }
+    }
+
+    #[test]
+    fn local_page_deadline_reports_a_timeout() {
+        let now = Instant::now();
+        let mut session = finished_session("deadline", now);
+        let error = session.next_commit(now).unwrap_err();
+        assert!(matches!(error.code, ErrorCode::TimedOut), "{error:?}");
     }
 
     #[test]
@@ -2584,6 +2731,7 @@ mod tests {
 
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].cursor, "expired");
+        assert_eq!(expired[0].close_reason, "idle_expired");
         assert!(registry.sessions.contains_key("recent"));
     }
 

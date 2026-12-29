@@ -1593,6 +1593,7 @@ name = "lithe-platform-tests"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "lithe-diagnostics",
  "lithe-git",
  "lithe-git-host",
  "lithe-lsp-transport",

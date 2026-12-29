@@ -63,11 +63,13 @@ pub enum Mode {
     /// exits with status 0. On Windows this is what a process outside the tree
     /// that inherited the output pipes looks like; elsewhere it fails.
     HandOff,
+    /// Acts as git log with a live cursor or a descendant holding stderr.
+    History,
 }
 
 impl Mode {
     /// Every mode, in declaration order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Hold,
         Self::Parent,
         Self::Failure,
@@ -82,6 +84,7 @@ impl Mode {
         Self::EchoInput,
         Self::Abandon,
         Self::HandOff,
+        Self::History,
     ];
 
     /// The argument that selects this mode.
@@ -101,6 +104,7 @@ impl Mode {
             Self::EchoInput => "echo-input",
             Self::Abandon => "abandon",
             Self::HandOff => "hand-off",
+            Self::History => "log",
         }
     }
 

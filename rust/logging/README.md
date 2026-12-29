@@ -68,7 +68,9 @@ Viva 原生编辑器没有旧版网页编辑器与原生文档之间的同步等
 | --- | --- | --- | --- |
 | `app.action.performed` | `app` | info | `action`、`surface` |
 | `app.core.request.finished` / `.traced` / `.failed` | `app/core` | info / debug / warn | `method`、`source`，可选 `operation`、`trigger`、`path`、`remote`，`duration`；finished 与 traced 可带 `cancelled`，failed 带 `error`（domain 为 `core`） |
-| `vcs.git.command.finished` / `.traced` / `.failed` | `vcs/git` | info / debug / warn | `command`、`arguments`、`source`，可选 `repository`、`remote`、`exit_code`、`stderr`，`duration`；finished 与 traced 可带 `cancelled`，failed 可带 `error` |
+| `vcs.git.command.finished` / `.traced` / `.failed` | `vcs/git` | info / debug / warn | `command`、`arguments`、`source`，可选 `repository`、`remote`、`exit_code`、`stderr`，`duration`。finished 与 traced 可带 `cancelled`，traced 可带 `close_reason`，failed 可带 `error` |
+
+历史分页的请求耗时与进程耗时分开记录。`git log` 的耗时包含等待翻页的时间。主动关闭本地历史流时，`close_reason` 区分空闲到期、显式关闭、容量淘汰、达到上限、历史改变、请求取消、请求到期、单页到期或读取中止。已观察到的退出码仍保留。
 
 - `app.action.performed` 在最外层用户入口记录，owner 为 `LitheModuleAPI`。`action` 是稳定的操作 id，不是本地化标题；`surface` 只取目录列出的封闭取值。桌面端由工作台的 `performed`（其他窗口或 goroutine 用 `performedIn`）记录，同时为这次操作新建 op；之后这次操作的记录都用这个 op，它发出的 Core 请求带 `origin { source, trigger, operation }`，Core 的请求轨迹和 Git 轨迹因此与宿主记录共用一个 op。
 - Core 请求轨迹在 `rust/crates/core/src/runtime/dispatcher.rs` 的请求分发处记录，实现在 `rust/crates/core/src/runtime/request_trace.rs`。用户来源的成功或取消记 finished，后台或未知来源的成功或取消记 traced，失败记 failed。`request_trace::is_hot` 列出的按键、每帧、轮询和监听批次方法，以及全部 `diagnostics.*` 和 `core.ping`，不记录。
