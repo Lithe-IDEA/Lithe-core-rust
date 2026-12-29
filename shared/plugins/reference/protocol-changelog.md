@@ -18,6 +18,8 @@
 
 - API-45 的 Agent 会话、记录、用量、资源库和供应商不再由 Core 实现，改由 Agent Manager 模块按[接入协议](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/protocol/README.md)完成。Core 的 `ai.*`、`agents.*`、`agentSessions.*`、`agentUsage.*`、`agentLibrary.*`、`agentProviders.*`、`aiProviders.*` 和 `agentPlans.*` 命令已删除。清单的 `agents` 字段、宿主方法、通知和四语 SDK 不变，版本仍为 0。
 
+- API-13（[#329](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/329)，[@Mucheen](https://github.com/Mucheen)）同版增加 [原生参与者选择](../contract/v1/README.md#native-agent-picker)（`agentPicker`、`agentPair`、`agentTarget`、`agentDraft.recipient`、`agentPreview`、按钮填满宽度及分组样式）。新增可选 [agentRelay](../contract/v1/README.md#bounded-agent-relays) 提案和 `agentRelayStart`、`agentRelayReply`、`agentRelayStop` 视图事件。需 `agentRelays`、读取文档权限和原生单次授权。工具窗口收到 `agentWorkspaceRelays` 后还可显式选择 `scope: "workspace"`，与文档和版本互斥，授权后不得切换。新增校验与四语 SDK 支持，无新增宿主方法。工具窗口可在宿主声明 `agentDrafts` 时提供普通文本草稿按钮。用户在原生 Agent 界面自行发送，明确选择分享后才向来源视图交付 `agentReply`。专用于原生视图的后端可在最后一份视图关闭时通过 `releaseBackend` 允许宿主释放空闲进程。不增加宿主 RPC 方法，不改变 API-45 的授权。
+
 - API-29 的[独立应用程序](../contract/v1/README.md#workspace-applications)允许有后端的插件直接声明顶层 `runConfigurationTypes`，在没有构建实例时提供入口选择和启动参数。`runConfigurationTypes` 仍为 0，旧宿主会拒绝带有这个顶层字段的包。项目文档仅存类型键和编辑值。
 
 - API-23 的 [`run/start`](../contract/v1/README.md#run-and-debug-sessions) 可选 `rerun.alternateData`。插件可为同一目标同时提供运行和调试参数。旧宿主会拒绝这个字段，省略时沿用原来的单模式重跑。版本仍为 0。

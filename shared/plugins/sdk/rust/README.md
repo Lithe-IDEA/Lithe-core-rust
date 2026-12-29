@@ -345,6 +345,39 @@ with the scenario in
 
 ## Plugin views
 
+Check `event.agent_picker` before using the
+[native pair and recipient controls](../../contract/v1/README.md#native-agent-picker).
+Handle `change` on `agentTarget`, keep private histories separate by
+opaque key and pass the selected individual value in `AgentDraft.recipient`.
+A click with `agentPreview` can preview a single matching proposal.
+The native sheet still requires user confirmation.
+
+For [bounded paired sessions](../../contract/v1/README.md#bounded-agent-relays),
+check `event.agent_relays` before adding a button field `agentRelay`
+(`view::AgentRelay`). Require `documents.read`. Bind one saved document by default.
+If `event.agent_workspace_relays` is also true, use `view::WorkspaceRelay`
+for an explicit `scope: "workspace"` proposal without documentID or version.
+Keep that scope unchanged after the host asks for consent.
+Reply to `agentRelayStart` with the exact authorized first proposal and
+to each `agentRelayReply` with at most one consecutive step. Both use
+the proposal button ID in `node`. Only the latter includes final text in
+`value`. On `agentRelayStop`, `node` names the run ID. Never resume a
+grant after close or log its messages. Omit this field on older hosts.
+
+Check `event.agent_drafts` before offering a tool-window button with
+[`agentDraft`](../../contract/v1/README.md#user-directed-agent-drafts)
+(`view::AgentDraft`). The host opens an editable draft. Only if the user
+explicitly shares a reply does the handler receive `ViewEventKind::AgentReply`.
+Read the original button ID from `node` and the shared text from `value`.
+Do not reuse request IDs or log either message.
+
+For a process dedicated to its visible native tool windows, register with
+`Backend::scoped_view`. Return `view::ScopedViewResult::Keep(result)` to forward
+an ordinary `ViewResult`, including `ViewResult::Unchanged` when work must
+outlive this close. Only return `view::ScopedViewResult::ReleaseBackend` after
+cleanup on a tool-window close. The SDK ignores this [release hint](../../contract/v1/README.md#idle-view-backends)
+on other events and surfaces. The host may keep the backend running.
+
 A [Project root](../../contract/v1/README.md#project-tree-roots) is a tool window
 with `placement: "project"`. Its usual view handler returns a single `tree`.
 Use `hasChildren` with `expand` for lazy branches. A leaf's `contentURI` can
