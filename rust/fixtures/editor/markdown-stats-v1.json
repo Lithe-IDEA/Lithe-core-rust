@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "empty",
+      "source": "",
+      "expected": {
+        "cjkChars": 0,
+        "englishWords": 0,
+        "chars": 0,
+        "charsWithSpaces": 0,
+        "paragraphs": 0,
+        "lines": 0,
+        "codeLines": 0,
+        "readMinutes": 0
+      }
+    },
+    {
+      "name": "whitespace_only",
+      "source": "  \n\t\n\r\n",
+      "expected": {
+        "cjkChars": 0,
+        "englishWords": 0,
+        "chars": 0,
+        "charsWithSpaces": 0,
+        "paragraphs": 0,
+        "lines": 3,
+        "codeLines": 0,
+        "readMinutes": 0
+      }
+    },
+    {
+      "name": "front_matter_excluded",
+      "source": "---\ntitle: Hello 世界\ntags:\n  - rust\n---\n\n你好 world\n",
+      "expected": {
+        "cjkChars": 2,
+        "englishWords": 1,
+        "chars": 7,
+        "charsWithSpaces": 8,
+        "paragraphs": 1,
+        "lines": 7,
+        "codeLines": 0,
+        "readMinutes": 1
+      }
+    },
+    {
+      "name": "unclosed_front_matter_preserved",
+      "source": "---\n正文保留\n",
+      "expected": {
+        "cjkChars": 4,
+        "englishWords": 0,
+        "chars": 4,
+        "charsWithSpaces": 4,
+        "paragraphs": 1,
+        "lines": 2,
+        "codeLines": 0,
+        "readMinutes": 1
+      }
+    },
+    {
+      "name": "mixed_cjk_english_punctuation_and_emoji",
+      "source": "中文写作 don't cross-platform v1.2 🙂。\n",
+      "expected": {
+        "cjkChars": 4,
+        "englishWords": 3,
+        "chars": 29,
+        "charsWithSpaces": 33,
+        "paragraphs": 1,
+        "lines": 1,
+        "codeLines": 0,
+        "readMinutes": 1
+      }
+    },
+    {
+      "name": "markup_links_images_and_inline_code",
+      "source": "# 标题 Title\n\n**加粗** *italic* ~~del~~ ==mark== [链接文字](https://example.com/a_(b)) ![图注](img.png) `let x = 1;` end\n",
+      "expected": {
+        "cjkChars": 10,
+        "englishWords": 5,
+        "chars": 31,
+        "charsWithSpaces": 38,
+        "paragraphs": 1,
+        "lines": 3,
+        "codeLines": 0,
+        "readMinutes": 1
+      }
+    },
+    {
+      "name": "fenced_and_indented_code_excluded",
+      "source": "第一段\n\n```go\nfunc main() { println(\"中文\") }\n```\n\n    indented code line\n\n第二段\n",
+      "expected": {
+        "cjkChars": 6,
+        "englishWords": 0,
+        "chars": 6,
+        "charsWithSpaces": 6,
+        "paragraphs": 2,
+        "lines": 9,
+        "codeLines": 4,
+        "readMinutes": 1
+      }
+    },
+    {
+      "name": "unclosed_fence_and_comments",
+      "source": "<!-- 注释里不计字\nstill comment -->\n正文\n\n~~~\nnever closed\n",
+      "expected": {
+        "cjkChars": 2,
+        "englishWords": 0,
+        "chars": 2,
+        "charsWithSpaces": 2,
+        "paragraphs": 1,
+        "lines": 6,
+        "codeLines": 2,
+        "readMinutes": 1
+      }
+    },
+    {
+      "name": "lists_quotes_rules_and_crlf",
+      "source": "> 引用段\r\n\r\n- [ ] 任务一\r\n- [x] 任务二\r\n\r\n---\r\n\r\n[ref]: https://example.com\r\n",
+      "expected": {
+        "cjkChars": 9,
+        "englishWords": 0,
+        "chars": 9,
+        "charsWithSpaces": 9,
+        "paragraphs": 3,
+        "lines": 8,
+        "codeLines": 0,
+        "readMinutes": 1
+      }
+    }
+  ]
+}

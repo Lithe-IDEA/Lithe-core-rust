@@ -159,6 +159,7 @@ pub(crate) fn is_hot(method: &str) -> bool {
                 | "markdown.outline"
                 | "markdown.editPlan"
                 | "markdown.resolveReference"
+                | "markdown.stats"
                 | "htmlPreview.resolveRequest"
                 | "workspace.classifyVisibility"
                 | "workspace.visibilityDefaults"

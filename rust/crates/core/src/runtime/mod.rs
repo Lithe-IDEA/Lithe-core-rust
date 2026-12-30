@@ -7,3 +7,5 @@ pub(crate) mod panic_facts;
 pub(crate) mod request_trace;
 
 pub(crate) use dispatcher::execute_json;
+#[cfg(test)]
+pub(crate) use dispatcher::{execute_source_json, Document};

@@ -734,6 +734,7 @@ or removing a command fails until the table changes in the same commit.
 | `markdown.editPlan` | Plan Markdown formatting and slash insertions for an editable source window |
 | `markdown.outline` | Outlines the headings of shared Markdown as a document-symbol tree |
 | `markdown.resolveReference` | Decides what a link or an image of a rendered Markdown document points at |
+| `markdown.stats` | Streams deterministic prose CJK character, English word, character, and paragraph counts for Markdown |
 | `htmlPreview.site` | Names the folder an HTML file is previewed from and the file's address in it |
 | `htmlPreview.resolveRequest` | Decides what one request of an HTML preview serves |
 | `keymap.parseContext` | Compile a bounded boolean shortcut context (from `lithe-core-rules`) |
@@ -9550,6 +9551,50 @@ older revision of the source, and bound the source size they send as they bound
 the preview's.
 
 Shared examples: `rust/fixtures/editor/markdown-outline-v1.json`.
+
+### Markdown document statistics
+
+`markdown.stats` computes deterministic prose statistics for a Markdown document
+in a single streaming pass without building a full AST. It accepts either an
+inline `{ "source": "<Markdown text>" }` payload or a borrowed chunked host
+document (`lithe_core_execute_chunked_document_json` with an empty `{}` payload),
+checking cancellation between chunks so large documents never block typing.
+
+It returns:
+
+```json
+{
+  "cjkChars": 1240,
+  "englishWords": 318,
+  "chars": 2890,
+  "charsWithSpaces": 3245,
+  "paragraphs": 14,
+  "lines": 96,
+  "codeLines": 24,
+  "readMinutes": 5
+}
+```
+
+Counting rules:
+
+- Closed leading YAML front matter (`---` ... `---` or `...`), fenced code
+  blocks, indented code blocks, inline code spans, HTML comments, link/image
+  URLs, link reference definitions, thematic breaks, and Markdown emphasis/list
+  syntax markers are excluded from prose counts. Unclosed leading `---` falls
+  back to normal Markdown so body text is never dropped.
+- `cjkChars` counts CJK unified ideographs in prose (excluding full-width
+  punctuation).
+- `englishWords` counts runs of non-CJK alphanumeric characters; apostrophes,
+  hyphens, underscores, and dots between word characters remain inside one word.
+- `chars` counts non-whitespace Unicode scalar values in prose (excluding line
+  breaks); `charsWithSpaces` includes inline whitespace inside trimmed prose
+  lines.
+- `paragraphs` counts non-empty prose paragraphs (excluding blank lines,
+  front matter, headings, thematic breaks, link definitions, and code blocks).
+- `codeLines` counts lines inside fenced and indented code blocks; `lines`
+  counts logical source lines (`0` for an empty document).
+
+Shared examples: `rust/fixtures/editor/markdown-stats-v1.json`.
 
 ## HTML file preview
 
