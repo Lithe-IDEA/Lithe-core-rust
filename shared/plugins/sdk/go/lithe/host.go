@@ -1348,12 +1348,12 @@ func (e *Editor) GetActive(context WorkspaceContext) (json.RawMessage, error) {
 	return e.host.scoped(methodEditorActive, context, nil)
 }
 
-// GetSelections takes documentID.
+// GetSelections takes documentID. Check supportsEditSelections before supplying an edit selection pair.
 func (e *Editor) GetSelections(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return e.host.scoped(methodEditorSelect, context, params)
 }
 
-// ApplyEdits takes documentID, expectedVersion, edits.
+// ApplyEdits takes documentID, expectedVersion, edits and optionally both selectionBefore and selectionAfter (anchor, active).
 func (e *Editor) ApplyEdits(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return e.host.scoped(methodEditorApply, context, params)
 }

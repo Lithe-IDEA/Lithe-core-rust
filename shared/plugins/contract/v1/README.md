@@ -8916,8 +8916,8 @@ methods. Unknown options fail before side effects with `unsupportedOption`.
 | `editor/registerActions` | `editor.actions` (+ `documents.read`) | `id,function,selector` | `{subscriptionID}`; independent editor actions, see below |
 | `editor/registerProviders` | `editor.providers` (+ `documents.read`) | `id,selector,providers` | `{subscriptionID}`; editor language-feature providers, see below |
 | `editor/getActive` | `documents.read` | none | summary of the foreground text tab, or `null` |
-| `editor/getSelections` | `documents.read` | `documentID` | `{documentID,version,selections:[{anchor,active}],primaryIndex}` |
-| `editor/applyEdits` | `editor.edit` | `documentID,expectedVersion,edits:[{range,text}]` | `{documentID,version,applied}` |
+| `editor/getSelections` | `documents.read` | `documentID` | `{documentID,version,selections:[{anchor,active}],primaryIndex,supportsEditSelections?}` |
+| `editor/applyEdits` | `editor.edit` | `documentID,expectedVersion,edits:[{range,text}],selectionBefore?,selectionAfter?` | `{documentID,version,applied}` |
 | `editor/replaceSelections` | `editor.edit` | `documentID,expectedVersion,selections:[{anchor,active}],replacements:[string]` | same; one replacement for all selections or one per selection |
 | `editor/insertText` | `editor.edit` | `documentID,expectedVersion,at,text` | same |
 | `workspace/readDirectory` | `workspace.files.read` | `resource,cursor?,limit?` | `{entries:[{name,resource,kind}],nextCursor}` |
@@ -8949,6 +8949,19 @@ but edits/selections may return `busy`; opening a foreground tab does not imply
 that its web editor is already ready. Retry reads after readiness, not edits
 blindly. `editor.open/reveal` currently applies a range's start as a caret and
 reports `{kind:"caret",line,column}`, not a fabricated full selection.
+
+An editor with its own caret may supply [both primary selections](editor-edit-selections.schema.json)
+on `editor/applyEdits` when `editor/getSelections` reports `supportsEditSelections: true`.
+`selectionBefore` describes the buffer at `expectedVersion` and becomes the undo
+selection. `selectionAfter` describes the result of the complete batch after
+line-ending normalization and becomes the current selection. Both preserve
+anchor/active direction. A missing partner, an empty batch with selections or
+an invalid endpoint rejects the entire operation with `plugin.host.invalidParams`.
+An unchanged result leaves selection and history alone. Omit both to keep the
+host's usual caret placement. Older hosts reject unknown request fields. If
+support is absent, omit the fields or disable operations requiring restoration.
+After a document notification, read selections for the same document and version
+as the new snapshot. A notification alone does not identify an undo or redo.
 
 Limits: snapshots and file reads expose at most 128 KiB of source text/bytes per
 call; an oversized snapshot without `offset` returns `limitExceeded`, file reads

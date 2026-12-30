@@ -1679,7 +1679,8 @@ impl Editor {
             .scoped(methods::EDITOR_GET_SELECTIONS, context, params)
     }
 
-    /// `params`: `documentID, expectedVersion, edits`.
+    /// `params`: `documentID, expectedVersion, edits`. When get_selections reports
+    /// `supportsEditSelections`, optionally include both `selectionBefore` and `selectionAfter`.
     pub fn apply_edits(
         &self,
         context: &WorkspaceContext,

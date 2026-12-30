@@ -14,6 +14,8 @@
 
 ## 待合入
 
+- API-09、API-10（关联 [桌面 #3336](https://github.com/1lck/Lithe-IDEA/issues/3336)）。`editor/getSelections` 可返回 `supportsEditSelections`。`editor/applyEdits` 可同时提交编辑前后的主选区，供自定义编辑器在一次撤销中恢复文字和选区方向。省略两个字段时行为不变。权限、协议版本和错误码不变。
+
 - API-29：新增宿主方法 [`run/ensureConfiguration`](../contract/v1/README.md#run-and-debug-sessions)（沿用 `run.start` 权限，`pluginAPIVersion`、`runConfigurationTypes` 与 `litheFunctions` 均保持 0，无新权限或错误码）。插件后端可按自己声明的 `runConfigurationTypes`（顶层 `@plugin` 独立应用或构建系统类型）和字段值请求复用或创建本地运行配置（`.lithe/run/plugin/<pluginID>.local.toml`），由 Core 校验字段 schema、按平台路径规则匹配（优先当前标题栏选中项和 `user:` 配置，跳过禁用与不可用项）并生成带 SHA-256 基线检查的原子 `changes`，复用时保留用户编辑过的名称、参数、环境变量、工作目录与执行前步骤；可选 `select` 刷新并在标题栏选中，可选 `start`（`none` / `run` / `debug`）经宿主统一启动器运行或调试。旧宿主不在 `getCapabilities` 列出该方法并返回 `plugin.host.unavailable`。Core 新增命令 `runConfig.ensurePluginConfiguration`，四语官方 SDK（Rust / Go / Node / Java）同步新增 `run.ensureConfiguration`。
 
 - API-45 的 Agent 会话、记录、用量、资源库和供应商不再由 Core 实现，改由 Agent Manager 模块按[接入协议](https://github.com/1lck/Lithe-IDEA/blob/main/module/agent-manager/protocol/README.md)完成。Core 的 `ai.*`、`agents.*`、`agentSessions.*`、`agentUsage.*`、`agentLibrary.*`、`agentProviders.*`、`aiProviders.*` 和 `agentPlans.*` 命令已删除。清单的 `agents` 字段、宿主方法、通知和四语 SDK 不变，版本仍为 0。

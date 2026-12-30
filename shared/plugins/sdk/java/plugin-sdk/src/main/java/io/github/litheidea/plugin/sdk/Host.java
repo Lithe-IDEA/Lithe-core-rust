@@ -916,7 +916,8 @@ public final class Host {
             return scoped(Protocol.HOST_EDITOR_GET_SELECTIONS, context, params);
         }
 
-        /** {@code params}: {@code documentID, expectedVersion, edits}. */
+        /** Pass documentID, expectedVersion and edits. When getSelections returns
+         * supportsEditSelections, optionally include both selectionBefore and selectionAfter. */
         public CompletableFuture<Map<String, Object>> applyEdits(Map<String, ?> context, Map<String, ?> params) {
             return scoped(Protocol.HOST_EDITOR_APPLY_EDITS, context, params);
         }
