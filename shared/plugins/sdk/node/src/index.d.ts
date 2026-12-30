@@ -576,9 +576,12 @@ export interface Host {
     openView: Scoped<{viewID:string;title?:string;key?:string},{opened:true}>;
 
     getActive: ScopedOptional<JsonObject, DocumentSummary | null>;
-    getSelections: Scoped<{ documentID: string }, { documentID: string; version: number; selections: TextSelection[]; primaryIndex: number }>;
+    getSelections: Scoped<{ documentID: string }, { documentID: string; version: number; selections: TextSelection[]; primaryIndex: number; supportsEditSelections?: boolean }>;
     /** Permission `editor.edit`. Not replayed on cancellation or timeout: the edit may have committed. */
-    applyEdits: Scoped<{ documentID: string; expectedVersion: number; edits: { range: TextRange; text: string }[] }, EditResult>;
+    applyEdits: Scoped<{ documentID: string; expectedVersion: number; edits: { range: TextRange; text: string }[] } & (
+      | { selectionBefore: TextSelection; selectionAfter: TextSelection }
+      | { selectionBefore?: never; selectionAfter?: never }
+    ), EditResult>;
     replaceSelections: Scoped<{ documentID: string; expectedVersion: number; selections: TextSelection[]; replacements: string[] }, EditResult>;
     insertText: Scoped<{ documentID: string; expectedVersion: number; at: TextPosition; text: string }, EditResult>;
     /** Permission `editor.open`. */

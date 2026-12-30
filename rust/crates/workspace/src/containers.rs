@@ -205,41 +205,6 @@ fn answer(succeeded: bool, stdout: &[u8], stderr: &[u8]) -> Containers {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    /// A stand-in engine CLI: a shell script in its own directory.
-    struct FakeEngine {
-        root: PathBuf,
-        program: String,
-    }
-
-    impl FakeEngine {
-        fn new(label: &str, body: &str) -> Self {
-            static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "lithe-container-list-{label}-{}-{}",
-                std::process::id(),
-                SEQUENCE.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root).unwrap();
-            let program = root.join("docker");
-            std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Self {
-                root,
-                program: program.to_string_lossy().into_owned(),
-            }
-        }
-    }
-
-    impl Drop for FakeEngine {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
 
     fn here(engine: ContainerEngine) -> ListRequest {
         ListRequest {
@@ -251,12 +216,10 @@ mod tests {
 
     #[test]
     fn listings_run_ps_on_this_machine_and_read_its_lines() {
-        let fake = FakeEngine::new(
-            "running",
-            r#"printf '%s\n' "$@" > "$0.arguments"
-printf 'abc123\tweb,alias\tnginx:1\tUp 2 hours\n'"#,
-        );
-        let listed = list_with(here(ContainerEngine::Podman), Some(&fake.program)).unwrap();
+        // The read-only fixture checks the arguments before printing a row.
+        // Executing a freshly written script can fail on a noexec temp directory.
+        let program = "./tests/fixtures/container-ps.sh";
+        let listed = list_with(here(ContainerEngine::Podman), Some(program)).unwrap();
         assert_eq!(
             listed,
             Containers {
@@ -270,19 +233,13 @@ printf 'abc123\tweb,alias\tnginx:1\tUp 2 hours\n'"#,
                 diagnostics: String::new(),
             }
         );
-        let arguments = std::fs::read_to_string(format!("{}.arguments", fake.program)).unwrap();
-        assert_eq!(
-            arguments,
-            "ps\n--no-trunc\n--format\n{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\n"
-        );
     }
 
     #[test]
     fn a_missing_engine_is_unavailable() {
-        let fake = FakeEngine::new("missing", "exit 0");
-        let missing = fake.root.join("absent").to_string_lossy().into_owned();
+        let missing = "./tests/fixtures/absent-engine";
         assert_eq!(
-            list_with(here(ContainerEngine::Docker), Some(&missing)).unwrap(),
+            list_with(here(ContainerEngine::Docker), Some(missing)).unwrap(),
             Containers::default()
         );
     }
