@@ -9594,6 +9594,13 @@ Counting rules:
 - `codeLines` counts lines inside fenced and indented code blocks; `lines`
   counts logical source lines (`0` for an empty document).
 
+Borrowed chunked documents are limited to 256 MiB. A physical line over
+64 KiB is processed in bounded UTF-8 fragments. Block classification, word
+boundaries and whitespace counts continue across these fragments. Inline
+delimiters that span the fragment boundary may be treated as literal text.
+Fragment positions are independent of the host's read sizes. Front matter
+lookahead is limited to 256 lines and 32 KiB before falling back to prose.
+
 Shared examples: `rust/fixtures/editor/markdown-stats-v1.json`.
 
 ## HTML file preview

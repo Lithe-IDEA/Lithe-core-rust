@@ -56,10 +56,10 @@ pub struct MarkdownStatsScanner {
     stats: MarkdownStats,
     /// Pending bytes for the current incomplete line (may end with a split UTF-8 sequence).
     pending: Vec<u8>,
-    /// True once at least one byte has been fed into the scanner.
-    saw_any_byte: bool,
-    /// True when the last fed byte was `\n`, used to avoid double-counting a trailing newline.
-    ended_with_newline: bool,
+    /// Block classification belongs to the physical line, not to a read buffer.
+    continuation: Continuation,
+    /// Word and whitespace state for the current line, including oversized fragments.
+    prose: ProseState,
     /// Whether the very first line has been inspected for optional BOM and front matter opening.
     started: bool,
     /// Pending lines buffered while deciding whether a leading `---` closes as YAML front matter.
@@ -101,6 +101,22 @@ struct ParagraphState {
     setext_eligible: bool,
 }
 
+#[derive(Debug, Default)]
+enum Continuation {
+    #[default]
+    First,
+    Prose,
+    Skip,
+}
+
+#[derive(Debug, Default)]
+struct ProseState {
+    has_text: bool,
+    spaces: u64,
+    word: bool,
+    joiner: bool,
+}
+
 impl MarkdownStatsScanner {
     /// Creates a new scanner positioned at the start of a document.
     pub fn new() -> Self {
@@ -114,38 +130,27 @@ impl MarkdownStatsScanner {
 
     /// Feeds an arbitrary byte slice (UTF-8, possibly split mid-character across calls).
     pub fn feed_bytes(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        self.saw_any_byte = true;
-        self.ended_with_newline = *bytes.last().unwrap_or(&0) == b'\n';
-
-        let mut start = 0;
-        for (idx, &b) in bytes.iter().enumerate() {
-            if b == b'\n' {
-                self.pending.extend_from_slice(&bytes[start..idx]);
-                self.flush_line();
-                start = idx + 1;
+        for part in bytes.split_inclusive(|&b| b == b'\n') {
+            let end = part.ends_with(b"\n");
+            let mut data = &part[..part.len() - usize::from(end)];
+            while !data.is_empty() {
+                if self.pending.len() == MAX_LINE_BYTES {
+                    self.flush_oversized_segment();
+                }
+                let take = data.len().min(MAX_LINE_BYTES - self.pending.len());
+                self.pending.extend_from_slice(&data[..take]);
+                data = &data[take..];
             }
-        }
-        if start < bytes.len() {
-            self.pending.extend_from_slice(&bytes[start..]);
-            if self.pending.len() >= MAX_LINE_BYTES {
-                self.flush_oversized_segment();
+            if end {
+                self.flush_line();
             }
         }
     }
 
     /// Finalizes scanning and returns the computed statistics.
     pub fn finish(mut self) -> MarkdownStats {
-        if !self.saw_any_byte {
-            return MarkdownStats::default();
-        }
         if !self.pending.is_empty() {
             self.flush_line();
-        } else if self.stats.lines == 0 {
-            // A document consisting solely of "\n" still has one logical line.
-            self.stats.lines = 1;
         }
         // An unclosed leading `---` is treated as normal Markdown so body text is never lost.
         if let FrontMatterState::Collecting { lines, .. } =
@@ -164,7 +169,6 @@ impl MarkdownStatsScanner {
         } else {
             total_units.saturating_add(279) / 280
         };
-        let _ = self.ended_with_newline;
         self.stats
     }
 
@@ -175,26 +179,45 @@ impl MarkdownStatsScanner {
         let line = String::from_utf8_lossy(&self.pending).into_owned();
         self.pending.clear();
         self.stats.lines += 1;
-        self.process_raw_line(line);
+        self.process_fragment(line);
+        self.continuation = Continuation::First;
     }
 
-    /// Flushes a prefix of an unusually long line on a UTF-8 boundary to keep memory bounded.
+    /// Always split at the same byte in the logical line, independent of how the
+    /// host partitions reads. Retain the last (possibly incomplete) scalar.
     fn flush_oversized_segment(&mut self) {
-        let split = utf8_safe_prefix_len(&self.pending, self.pending.len().saturating_sub(4));
-        if split == 0 {
-            return;
-        }
+        let split = utf8_safe_prefix_len(&self.pending, MAX_LINE_BYTES - 1);
         let segment = String::from_utf8_lossy(&self.pending[..split]).into_owned();
         self.pending.drain(..split);
-        // Oversized line fragments stay part of the same source line and only feed body counts.
-        if let FrontMatterState::Collecting { lines, .. } =
-            std::mem::replace(&mut self.front_matter, FrontMatterState::Done)
-        {
-            for buffered in lines {
-                self.process_body_line(&buffered);
+        self.process_fragment(segment);
+    }
+
+    fn process_fragment(&mut self, fragment: String) {
+        match self.continuation {
+            Continuation::First => {
+                let before = self.stats.code_lines;
+                self.process_raw_line(fragment);
+                self.continuation = if self.stats.code_lines != before {
+                    Continuation::Skip
+                } else {
+                    Continuation::Prose
+                };
             }
+            Continuation::Prose => {
+                let text = if self.in_html_comment {
+                    let Some((_, rest)) = fragment.split_once("-->") else {
+                        return;
+                    };
+                    self.in_html_comment = false;
+                    rest
+                } else {
+                    &fragment
+                };
+                let plain = self.strip_inline_markup(text);
+                self.accumulate_prose_text(&plain);
+            }
+            Continuation::Skip => {}
         }
-        self.process_body_line(&segment);
     }
 
     fn process_raw_line(&mut self, mut line: String) {
@@ -241,6 +264,7 @@ impl MarkdownStatsScanner {
     }
 
     fn process_body_line(&mut self, raw: &str) {
+        self.prose = ProseState::default();
         // 1. Active fenced code block.
         if let Some(fence) = self.fence {
             self.stats.code_lines += 1;
@@ -351,12 +375,27 @@ impl MarkdownStatsScanner {
 
     /// Strips inline Markdown syntax (code spans, links/images URLs, emphasis markers, HTML tags/comments)
     /// while preserving visible prose text.
-    fn strip_inline_markup(&mut self, input: &str) -> String {
-        let bytes = input.as_bytes();
-        let mut out = String::with_capacity(input.len());
+    fn strip_inline_markup(&mut self, source: &str) -> String {
+        let mut out = String::with_capacity(source.len());
         let mut i = 0;
+        let mut pairs = None;
+        let mut labels: Vec<(usize, usize)> = Vec::new();
 
-        while i < bytes.len() {
+        while i < source.len() {
+            // Stay inside the label while scanning it. Nested images and links
+            // share the same output buffer and never recurse on the native stack.
+            let limit = if let Some(&(end, next)) = labels.last() {
+                if i == end {
+                    labels.pop();
+                    i = next;
+                    continue;
+                }
+                end
+            } else {
+                source.len()
+            };
+            let input = &source[..limit];
+            let bytes = input.as_bytes();
             // HTML comments (may span multiple lines).
             if bytes[i..].starts_with(b"<!--") {
                 if let Some(rel) = input[i + 4..].find("-->") {
@@ -399,21 +438,19 @@ impl MarkdownStatsScanner {
                 continue;
             }
 
-            // Image `![alt](dest)` or link `[text](dest)` / `[text][ref]`.
-            if bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-                if let Some((label, next)) = parse_bracketed_link(input, i + 1) {
-                    let inner = self.strip_inline_markup(label);
-                    out.push_str(&inner);
-                    i = next;
-                    continue;
-                }
-            }
-            if bytes[i] == b'[' {
-                if let Some((label, next)) = parse_bracketed_link(input, i) {
-                    let inner = self.strip_inline_markup(label);
-                    out.push_str(&inner);
-                    i = next;
-                    continue;
+            // Compute delimiter pairs once. A sequence of unmatched '['
+            // characters must not rescan the rest of the line for each opener.
+            let open = i + usize::from(bytes[i] == b'!');
+            if bytes.get(open) == Some(&b'[') {
+                let ends = pairs.get_or_insert_with(|| link_delimiters(source.as_bytes()));
+                let end = ends[open];
+                if end > open && end + 1 < limit && matches!(bytes[end + 1], b'(' | b'[') {
+                    let close = ends[end + 1];
+                    if close > end + 1 && close < limit {
+                        labels.push((end, close + 1));
+                        i = open + 1;
+                        continue;
+                    }
                 }
             }
 
@@ -461,55 +498,52 @@ impl MarkdownStatsScanner {
     }
 
     fn accumulate_prose_text(&mut self, plain: &str) {
-        let trimmed = plain.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let chars: Vec<char> = trimmed.chars().collect();
-        let mut in_word = false;
-        for (idx, &ch) in chars.iter().enumerate() {
+        let state = &mut self.prose;
+        for ch in plain.chars() {
             if ch.is_whitespace() {
-                self.stats.chars_with_spaces += 1;
-                in_word = false;
+                if state.has_text {
+                    state.spaces += 1;
+                }
+                state.word = false;
+                state.joiner = false;
                 continue;
             }
+            // Delay spaces until there is visible text on both sides of them.
             self.stats.chars += 1;
-            self.stats.chars_with_spaces += 1;
-
+            self.stats.chars_with_spaces += 1 + std::mem::take(&mut state.spaces);
+            state.has_text = true;
             if is_cjk_ideograph(ch) {
                 self.stats.cjk_chars += 1;
-                in_word = false;
-                continue;
-            }
-            if is_kana_or_hangul(ch) {
-                in_word = false;
-                continue;
-            }
-            if ch.is_alphanumeric() {
-                if !in_word {
+            } else if ch.is_alphanumeric() && !is_kana_or_hangul(ch) {
+                if !state.word {
                     self.stats.english_words += 1;
-                    in_word = true;
                 }
+                state.word = true;
+                state.joiner = false;
+                continue;
+            } else if state.word
+                && !state.joiner
+                && matches!(ch, '\'' | '\u{2019}' | '-' | '_' | '.')
+            {
+                // The next letter may arrive in another fragment.
+                state.joiner = true;
                 continue;
             }
-            // Keep apostrophes, hyphens, underscores, and dots joined inside a single word (`don't`, `v1.2`).
-            if in_word && matches!(ch, '\'' | '\u{2019}' | '-' | '_' | '.') {
-                let next_is_word = chars.get(idx + 1).is_some_and(|&next| {
-                    next.is_alphanumeric() && !is_cjk_ideograph(next) && !is_kana_or_hangul(next)
-                });
-                if next_is_word {
-                    continue;
-                }
-            }
-            in_word = false;
+            state.word = false;
+            state.joiner = false;
         }
     }
 }
 
 fn utf8_safe_prefix_len(bytes: &[u8], limit: usize) -> usize {
     let mut end = limit.min(bytes.len());
-    while end > 0 && (bytes[end] & 0b1100_0000) == 0b1000_0000 {
+    while end > 0 && end < bytes.len() && (bytes[end] & 0b1100_0000) == 0b1000_0000 {
         end -= 1;
+    }
+    // Malformed continuation bytes have no valid boundary. Consume a
+    // bounded fragment and let the lossy decoder replace them.
+    if end == 0 && limit >= 4 {
+        return limit.min(bytes.len());
     }
     end
 }
@@ -728,72 +762,33 @@ fn find_matching_backticks(bytes: &[u8], mut i: usize, expected: usize) -> Optio
     None
 }
 
-/// Parses `[label](dest)` or `[label][ref]` starting at `[` and returns `(label, next_index)`.
-fn parse_bracketed_link(input: &str, open: usize) -> Option<(&str, usize)> {
-    let bytes = input.as_bytes();
-    let mut depth = 0usize;
-    let mut i = open + 1;
-    let mut close_bracket = None;
+/// Index matching label and destination delimiters within a bounded line fragment.
+/// Zero denotes an unmatched opener, since a closing offset is always positive.
+fn link_delimiters(bytes: &[u8]) -> Vec<usize> {
+    let mut ends = vec![0; bytes.len()];
+    let mut brackets = Vec::new();
+    let mut parentheses = Vec::new();
+    let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'\\' if i + 1 < bytes.len() => i += 2,
-            b'[' => {
-                depth += 1;
-                i += 1;
-            }
-            b']' => {
-                if depth == 0 {
-                    close_bracket = Some(i);
-                    break;
-                }
-                depth -= 1;
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    let close = close_bracket?;
-    let label = &input[open + 1..close];
-    let after = close + 1;
-    if after >= bytes.len() {
-        return None;
-    }
-    match bytes[after] {
-        b'(' => {
-            let mut paren_depth = 0usize;
-            let mut j = after + 1;
-            while j < bytes.len() {
-                match bytes[j] {
-                    b'\\' if j + 1 < bytes.len() => j += 2,
-                    b'(' => {
-                        paren_depth += 1;
-                        j += 1;
-                    }
-                    b')' => {
-                        if paren_depth == 0 {
-                            return Some((label, j + 1));
-                        }
-                        paren_depth -= 1;
-                        j += 1;
-                    }
-                    _ => j += 1,
+            b'\\' => i += 1,
+            b'[' => brackets.push(i),
+            b'(' => parentheses.push(i),
+            b']' | b')' => {
+                let stack = if bytes[i] == b']' {
+                    &mut brackets
+                } else {
+                    &mut parentheses
+                };
+                if let Some(open) = stack.pop() {
+                    ends[open] = i;
                 }
             }
-            None
+            _ => {}
         }
-        b'[' => {
-            let mut j = after + 1;
-            while j < bytes.len() {
-                match bytes[j] {
-                    b'\\' if j + 1 < bytes.len() => j += 2,
-                    b']' => return Some((label, j + 1)),
-                    _ => j += 1,
-                }
-            }
-            None
-        }
-        _ => None,
+        i += 1;
     }
+    ends
 }
 
 /// Skips an autolink (`<https://...>`, `<mailto:...>`) or inline HTML tag (`<span>`, `</span>`, `<br/>`).
@@ -874,6 +869,61 @@ mod tests {
                 expected,
                 "1-byte chunk mismatch on case {name}"
             );
+        }
+    }
+
+    #[test]
+    fn link_labels_keep_nested_visible_text_and_drop_destinations() {
+        for text in [
+            "[![中文](image.png) news](https://example.com)",
+            "[![中文][picture] news][page]",
+            r"[中文 news](a_(b\)c))",
+        ] {
+            assert_eq!(markdown_stats(text), markdown_stats("中文 news"), "{text}");
+        }
+        let nested = format!("{}label{}", "![".repeat(256), "](img)".repeat(256));
+        assert_eq!(markdown_stats(&nested), markdown_stats("label"));
+    }
+
+    #[test]
+    fn fragment_split_always_consumes_input() {
+        assert_eq!(super::utf8_safe_prefix_len("ab中".as_bytes(), 4), 2);
+        assert_eq!(super::utf8_safe_prefix_len(&[0x80; 8], 7), 7);
+    }
+
+    #[test]
+    fn long_prose_preserves_words_and_space_across_input_chunks() {
+        let word = "a".repeat(super::MAX_LINE_BYTES + 13);
+        let line = format!("{word}  中文 {word}\r\n");
+        for size in [1, 3, 32_768, 65_536, line.len()] {
+            let mut scanner = MarkdownStatsScanner::new();
+            for chunk in line.as_bytes().chunks(size) {
+                scanner.feed_bytes(chunk);
+            }
+            let result = scanner.finish();
+            assert_eq!(result.english_words, 2, "chunk size {size}");
+            assert_eq!(result.cjk_chars, 2);
+            assert_eq!(result.chars, word.len() as u64 * 2 + 2);
+            assert_eq!(result.chars_with_spaces, result.chars + 3);
+            assert_eq!((result.lines, result.paragraphs), (1, 1));
+        }
+    }
+
+    #[test]
+    fn long_code_lines_never_count_as_multiple_lines_or_as_prose() {
+        let data = "字".repeat(super::MAX_LINE_BYTES);
+        for source in [format!("~~~\n{data}\n~~~\n"), format!("    {data}\n")] {
+            let lines = source.lines().count() as u64;
+            for size in [7, 65_536, source.len()] {
+                let mut scanner = MarkdownStatsScanner::new();
+                for chunk in source.as_bytes().chunks(size) {
+                    scanner.feed_bytes(chunk);
+                }
+                let result = scanner.finish();
+                assert_eq!(result.code_lines, lines, "chunk size {size}");
+                assert_eq!(result.lines, lines);
+                assert_eq!((result.chars, result.paragraphs), (0, 0));
+            }
         }
     }
 
