@@ -14,7 +14,7 @@
 
 ## 待合入
 
-- API-09、API-10（关联 [桌面 #3336](https://github.com/1lck/Lithe-IDEA/issues/3336)）。`editor/getSelections` 可返回 `supportsEditSelections`。`editor/applyEdits` 可同时提交编辑前后的主选区，供自定义编辑器在一次撤销中恢复文字和选区方向。省略两个字段时行为不变。权限、协议版本和错误码不变。
+- [#447](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/447) · [@WhiteZeek](https://github.com/WhiteZeek) · API-09、API-10（关联 [桌面 #3336](https://github.com/1lck/Lithe-IDEA/issues/3336)）。`editor/getSelections` 可返回 `supportsEditSelections`。`editor/applyEdits` 可同时提交编辑前后的主选区，供自定义编辑器在一次撤销中恢复文字和选区方向。省略两个字段时行为不变。权限、协议版本和错误码不变。
 
 - API-13、API-37、API-45：包内翻译文件 `l10n/<语言>.json`（[`plugin-l10n.schema.json`](../contract/v1/plugin-l10n.schema.json)）新增可选顶层字段 `agents`（`agents.<agentID>.displayName`，1–64 字符、无首尾空白与控制字符，不合规整份拒绝并沿用 `plugin.ui.invalidLocalization`）与 `buildSystems`（`buildSystems.<buildSystemID>.displayName`、`run.<runID>.name` 与 `tasks.<taskID>.displayName`，规则同构建清单，不合规整份拒绝并沿用 `plugin.build.invalidLocalization`）。既有的 `ui.toolWindows`、`ui.commands` 与 `buildOptions` 保持原路径复用、不重复新增顶层键。`build.localizeOptions` 与 `plugins.installed.contributions` 均应用并校验构建系统翻译；`plugins.installed.contributions` 同时应用 `agents` 翻译（仅在有译文时返回 `agentPlugins[].agentDisplayNames`）并同步本地化 `summaries[].capabilities[]` 中对应的工具窗口、窗口、命令、提交操作、新建项、自定义编辑器、文件菜单项、构建系统与 Agent 标题。省略 `language` 时响应结构不变。无能力版本、协议版本升版，无新增宿主方法、通知、错误码或四语 SDK 变更；旧 Core 忽略未知顶层字段。
 
@@ -169,7 +169,9 @@
 | API-09 | `documents/getSnapshot` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-09 | `editor/getActive` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-09 | `editor/getSelections` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
+| API-09 | `editor/getSelections` | 0（返回可选 supportsEditSelections） | 待合入 | [#447](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/447) |
 | API-10 | `editor/applyEdits` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
+| API-10 | `editor/applyEdits` | 0（可选 selectionBefore 和 selectionAfter 须成对提交） | 待合入 | [#447](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/447) |
 | API-10 | `editor/replaceSelections` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-10 | `editor/insertText` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-11 | `documents/save` | 0 | 2026-11-23 | [#183](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/183) |
