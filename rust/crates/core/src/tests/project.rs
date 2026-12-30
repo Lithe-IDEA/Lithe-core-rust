@@ -1005,6 +1005,88 @@ fn markdown_outline_command_rejects_a_payload_without_source() {
 }
 
 #[test]
+fn markdown_stats_command_matches_shared_fixture_and_chunked_streaming() {
+    struct SliceSource<'a>(&'a [u8]);
+    impl lithe_editor::find_stream::Source for SliceSource<'_> {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+        fn read(&self, offset: usize, buffer: &mut [u8]) -> usize {
+            if offset >= self.0.len() {
+                return 0;
+            }
+            // Deliberately hand back small odd-sized slices so UTF-8 characters cross reads.
+            let n = (self.0.len() - offset).min(buffer.len()).min(7);
+            buffer[..n].copy_from_slice(&self.0[offset..offset + n]);
+            n
+        }
+    }
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/markdown-stats-v1.json"
+    ))
+    .expect("Markdown stats fixture should decode");
+    for case in fixture["cases"].as_array().expect("fixture cases") {
+        let name = case["name"].as_str().expect("case name");
+        let source = case["source"].as_str().expect("case source");
+
+        let request = serde_json::json!({
+            "id": "markdown-stats-1",
+            "command": "markdown.stats",
+            "payload": {"source": source}
+        });
+        let response: Value = serde_json::from_str(&execute_json(&request.to_string()))
+            .expect("stats response should be JSON");
+        assert_eq!(response["ok"], true, "{name}: {response}");
+        assert_eq!(response["data"], case["expected"], "{name} (inline)");
+
+        let chunk_req = serde_json::json!({
+            "id": "markdown-stats-chunked",
+            "command": "markdown.stats",
+            "payload": {}
+        });
+        let chunk_source = SliceSource(source.as_bytes());
+        let chunk_resp: Value = serde_json::from_str(&crate::runtime::execute_source_json(
+            &chunk_req.to_string(),
+            Some(crate::runtime::Document::Chunks(&chunk_source)),
+        ))
+        .expect("chunked stats response should be JSON");
+        assert_eq!(chunk_resp["ok"], true, "{name} (chunked): {chunk_resp}");
+        assert_eq!(chunk_resp["data"], case["expected"], "{name} (chunked)");
+    }
+}
+
+#[test]
+fn markdown_stats_command_rejects_payload_without_source_and_honors_cancellation() {
+    let invalid: Value = serde_json::from_str(&execute_json(
+        r#"{"id":"markdown-stats-bad","command":"markdown.stats","payload":{}}"#,
+    ))
+    .expect("stats error response should be JSON");
+    assert_eq!(invalid["ok"], false);
+    assert_eq!(invalid["error"]["code"], "invalid_request");
+
+    struct CancellingSource;
+    impl lithe_editor::find_stream::Source for CancellingSource {
+        fn len(&self) -> usize {
+            256 * 1024
+        }
+        fn read(&self, _offset: usize, buffer: &mut [u8]) -> usize {
+            lithe_protocol::cancellation::cancel("markdown-stats-cancel");
+            buffer.fill(b'a');
+            buffer.len()
+        }
+    }
+    let req = r#"{"id":"markdown-stats-cancel","command":"markdown.stats","payload":{}}"#;
+    let resp: Value = serde_json::from_str(&crate::runtime::execute_source_json(
+        req,
+        Some(crate::runtime::Document::Chunks(&CancellingSource)),
+    ))
+    .expect("cancelled stats response should be JSON");
+    assert_eq!(resp["ok"], false);
+    assert_eq!(resp["error"]["code"], "cancelled");
+}
+
+#[test]
 fn markdown_resolve_reference_command_answers_links_and_resources() {
     let resolve = |reference: &str, purpose: &str| -> Value {
         let request = serde_json::json!({
