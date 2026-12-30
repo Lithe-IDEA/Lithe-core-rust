@@ -255,3 +255,228 @@ fn new_items_resolve_titles_and_validate_provider_results() {
         }
     }
 }
+
+#[test]
+fn installed_contributions_localizes_ui_agents_and_build_systems_with_fallback_and_rejection() {
+    let manifest = json!({
+        "schemaVersion": 0,
+        "id": "dev.lithe.test.fulll10n",
+        "displayName": "Full L10n",
+        "version": "0.1.0",
+        "pluginAPIVersion": 0,
+        "requires": { "ui": 0, "agents": 0, "backend": 0, "buildSystems": 0, "buildProviders": 0 },
+        "requiresTools": ["sample-agent"],
+        "vendor": { "id": "dev.lithe", "displayName": "Lithe", "signatureRequirement": "publisherPackage" },
+        "permissions": ["ui.contribute", "agents.run", "backend.launch", "process.build", "languageServer.launch"],
+        "activationEvents": [
+            "onView:dev.lithe.test.fulll10n.panel",
+            "onCommand:dev.lithe.test.fulll10n.open",
+            "onBuildSystem:sample"
+        ],
+        "ui": {
+            "toolWindows": [{
+                "id": "dev.lithe.test.fulll10n.panel",
+                "title": "Sample Panel",
+                "placement": "right",
+                "text": "hello"
+            }],
+            "commands": [{
+                "id": "dev.lithe.test.fulll10n.open",
+                "title": "Open Panel",
+                "toolWindowID": "dev.lithe.test.fulll10n.panel",
+                "placements": ["commandPalette"]
+            }]
+        },
+        "agents": [{
+            "id": "alpha",
+            "displayName": "Alpha Agent",
+            "tool": "sample-agent",
+            "terminal": { "arguments": [] }
+        }],
+        "buildSystems": [{
+            "id": "sample",
+            "displayName": "Sample Build",
+            "detection": { "markers": ["sample.build"] },
+            "invocation": { "executables": [{ "kind": "command", "command": "sample" }] },
+            "provider": {
+                "launch": { "kind": "systemCommand", "commands": ["sample-provider"] },
+                "executesProjectCode": false,
+                "mayUseNetwork": false
+            },
+            "model": { "source": "provider" },
+            "options": [{
+                "id": "offline",
+                "displayName": "Offline",
+                "kind": "boolean",
+                "arguments": ["--offline"]
+            }],
+            "tasks": [
+                {
+                    "id": "build",
+                    "displayName": "Build",
+                    "group": "build",
+                    "scopes": ["workspace"],
+                    "source": "provider",
+                    "arguments": []
+                },
+                {
+                    "id": "verify",
+                    "displayName": "Verify",
+                    "group": "verification",
+                    "scopes": ["workspace"],
+                    "source": "provider",
+                    "arguments": []
+                }
+            ],
+            "run": [{
+                "id": "serve",
+                "source": "provider",
+                "name": "Serve App",
+                "fromTargets": { "tags": ["application"] },
+                "arguments": [],
+                "execution": "service"
+            }]
+        }],
+        "backend": { "launch": { "kind": "packaged", "path": "bin/backend" } }
+    });
+
+    // Full translation across all 7 requested labels using zh-Hans-CN -> zh-Hans fallback.
+    let valid_zh_hans = json!({
+        "ui": {
+            "toolWindows": { "dev.lithe.test.fulll10n.panel": { "title": "示例面板" } },
+            "commands": { "dev.lithe.test.fulll10n.open": { "title": "打开面板" } }
+        },
+        "agents": {
+            "alpha": { "displayName": "阿尔法智能体" }
+        },
+        "buildSystems": {
+            "sample": {
+                "displayName": "示例构建",
+                "run": { "serve": { "name": "启动服务" } },
+                "tasks": { "build": { "displayName": "编译" } }
+            }
+        },
+        "buildOptions": {
+            "sample": {
+                "offline": { "displayName": "离线模式" }
+            }
+        }
+    })
+    .to_string();
+    let broken_regional = json!({
+        "ui": { "toolWindows": { "dev.lithe.test.fulll10n.panel": { "title": "应被拒绝" } } },
+        "buildSystems": { "sample": { "tasks": { "nonexistent": { "displayName": "无效" } } } }
+    })
+    .to_string();
+
+    let baseline = contributions(&json!({
+        "plugins": [{ "pluginID": "dev.lithe.test.fulll10n", "manifest": manifest }]
+    }));
+    assert!(baseline["data"]["agentPlugins"][0]
+        .get("agentDisplayNames")
+        .is_none());
+
+    let localized = contributions(&json!({
+        "language": "zh-Hans-CN",
+        "plugins": [{
+            "pluginID": "dev.lithe.test.fulll10n",
+            "manifest": manifest,
+            "localizations": {
+                "l10n/zh-Hans-CN.json": broken_regional,
+                "l10n/zh-Hans.json": valid_zh_hans
+            }
+        }]
+    }));
+    assert_eq!(localized["ok"], true, "{localized}");
+    let data = &localized["data"];
+    assert_eq!(
+        data["localizations"][0]["applied"], "l10n/zh-Hans.json",
+        "{localized}"
+    );
+    assert_eq!(
+        data["localizations"][0]["rejected"][0]["path"],
+        "l10n/zh-Hans-CN.json"
+    );
+    assert_eq!(
+        data["localizations"][0]["rejected"][0]["error"]["code"],
+        "plugin.build.invalidLocalization"
+    );
+
+    // UI titles.
+    assert_eq!(data["toolWindows"][0]["title"], "示例面板");
+    assert_eq!(data["toolCommands"][0]["title"], "打开面板");
+
+    // Agent display name in agentPlugins and summary capabilities.
+    assert_eq!(
+        data["agentPlugins"][0]["agents"],
+        baseline["data"]["agentPlugins"][0]["agents"]
+    );
+    assert_eq!(
+        data["agentPlugins"][0]["agentDisplayNames"]["alpha"],
+        "阿尔法智能体"
+    );
+
+    // Build system, run, task (partial fallback for verify), and option.
+    let bs = &data["plugins"][0]["buildSystems"][0];
+    assert_eq!(bs["displayName"], "示例构建");
+    assert_eq!(bs["runs"][0]["name"], "启动服务");
+    assert_eq!(bs["tasks"][0]["displayName"], "编译");
+    assert_eq!(bs["tasks"][1]["displayName"], "Verify");
+    assert_eq!(bs["options"][0]["displayName"], "离线模式");
+
+    // Summary capabilities stay localized and in the exact same order/IDs.
+    let caps = data["summaries"][0]["capabilities"].as_array().unwrap();
+    let base_caps = baseline["data"]["summaries"][0]["capabilities"]
+        .as_array()
+        .unwrap();
+    assert_eq!(caps.len(), base_caps.len());
+    let find_title = |kind: &str, id: &str| {
+        caps.iter()
+            .find(|c| c["kind"] == kind && c["id"] == id)
+            .and_then(|c| c["title"].as_str())
+    };
+    assert_eq!(find_title("buildSystem", "sample"), Some("示例构建"));
+    assert_eq!(find_title("run", "sample"), Some("示例构建"));
+    assert_eq!(
+        find_title("toolWindow", "dev.lithe.test.fulll10n.panel"),
+        Some("示例面板")
+    );
+    assert_eq!(
+        find_title("command", "dev.lithe.test.fulll10n.open"),
+        Some("打开面板")
+    );
+    assert_eq!(find_title("agent", "alpha"), Some("阿尔法智能体"));
+    for (base, loc) in base_caps.iter().zip(caps.iter()) {
+        assert_eq!(base["kind"], loc["kind"]);
+        assert_eq!(base["id"], loc["id"]);
+    }
+
+    // Whole-file rejection on invalid agents section drops UI and build translations too.
+    let bad_agent = json!({
+        "ui": { "toolWindows": { "dev.lithe.test.fulll10n.panel": { "title": "应被拒绝" } } },
+        "agents": { "alpha": { "displayName": "x".repeat(65) } },
+        "buildSystems": { "sample": { "displayName": "应被拒绝" } }
+    })
+    .to_string();
+    let refused = contributions(&json!({
+        "language": "zh",
+        "plugins": [{
+            "pluginID": "dev.lithe.test.fulll10n",
+            "manifest": manifest,
+            "localizations": { "l10n/zh.json": bad_agent }
+        }]
+    }));
+    assert_eq!(refused["data"]["localizations"][0]["applied"], Value::Null);
+    assert_eq!(
+        refused["data"]["localizations"][0]["rejected"][0]["error"]["code"],
+        "plugin.ui.invalidLocalization"
+    );
+    assert_eq!(refused["data"]["toolWindows"][0]["title"], "Sample Panel");
+    assert_eq!(
+        refused["data"]["plugins"][0]["buildSystems"][0]["displayName"],
+        "Sample Build"
+    );
+    assert!(refused["data"]["agentPlugins"][0]
+        .get("agentDisplayNames")
+        .is_none());
+}

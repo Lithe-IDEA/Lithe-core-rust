@@ -1,16 +1,22 @@
-//! Plugin-supplied translations of declared UI contribution titles.
+//! Plugin-supplied translations of declared UI contribution titles, agent
+//! display names and build-system labels.
 //!
 //! A package may carry `l10n/<language>.json` with a `ui` section translating
 //! the titles of its `ui.toolWindows`, `ui.windows`, `ui.commands`,
 //! `ui.newItems`, `ui.commitActions` and `ui.customEditors` entries, and of the
-//! items of its `ui.fileMenus`, by ID.
+//! items of its `ui.fileMenus`, by ID; an `agents` section translating the
+//! `displayName` of its `agents[]` entries by ID; and `buildSystems` /
+//! `buildOptions` / `buildRunEditors` sections translating build-system labels.
 //! Core validates every file against the plugin's validated manifest and
 //! applies the most specific valid file in `plugins.installed.contributions`;
-//! an invalid file is refused whole with `plugin.ui.invalidLocalization` and
-//! reported alongside the catalog so the host falls back to the next candidate
-//! or the manifest text.
+//! an invalid file is refused whole with `plugin.ui.invalidLocalization` (or
+//! `plugin.build.invalidLocalization` for build sections) and reported
+//! alongside the catalog so the host falls back to the next candidate or the
+//! manifest text.
 
-use super::UIContributions;
+use super::{DeclarativePluginManifest, UIContributions};
+use lithe_build::{decode_build_localization, BuildLocalization};
+use lithe_plugin_agents::AgentDeclaration;
 use lithe_plugin_model::settings::{parse_localization_file, present};
 use lithe_plugin_model::{PluginRejection, Validation};
 use lithe_protocol::json_document::UniqueMap;
@@ -23,13 +29,23 @@ const INVALID_UI_LOCALIZATION: &str = "plugin.ui.invalidLocalization";
 /// Maximum byte length of a translated UI title, matching manifest validation.
 const MAX_UI_TITLE_BYTES: usize = 256;
 
-/// The part of a translation file this module reads: `ui`. Other top-level keys
-/// belong to other surfaces.
+/// The parts of a translation file this module reads: `ui` and `agents`.
+/// Other top-level keys belong to other surfaces.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LocalizationFile {
     #[serde(default, deserialize_with = "present")]
     ui: Option<UiLocalizationFile>,
+    #[serde(default, deserialize_with = "present")]
+    agents: Option<UniqueMap<AgentDisplayNameText>>,
+}
+
+/// Translated display name of one `agents[]` entry.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentDisplayNameText {
+    #[serde(default, deserialize_with = "present")]
+    display_name: Option<String>,
 }
 
 /// Translated UI titles grouped by manifest section.
@@ -60,7 +76,8 @@ struct UiTitleText {
     title: Option<String>,
 }
 
-/// Checked translated titles for one plugin's UI contributions.
+/// Checked translated titles for one plugin's UI contributions, agents and
+/// build systems.
 #[derive(Debug, Default)]
 pub(crate) struct UiLocalization {
     tool_windows: BTreeMap<String, String>,
@@ -70,6 +87,8 @@ pub(crate) struct UiLocalization {
     new_items: BTreeMap<String, String>,
     custom_editors: BTreeMap<String, String>,
     file_menus: BTreeMap<String, String>,
+    agents: BTreeMap<String, String>,
+    build: Option<BuildLocalization>,
 }
 
 impl UiLocalization {
@@ -107,11 +126,30 @@ impl UiLocalization {
     pub(crate) fn file_menu_item_title(&self, id: &str) -> Option<&str> {
         self.file_menus.get(id).map(String::as_str)
     }
+
+    /// Translated display name for agent `id`, when the file supplied one.
+    pub(crate) fn agent_display_name(&self, id: &str) -> Option<&str> {
+        self.agents.get(id).map(String::as_str)
+    }
+
+    /// Checked build-system translations, when the manifest declares any build
+    /// system.
+    pub(crate) fn build(&self) -> Option<&BuildLocalization> {
+        self.build.as_ref()
+    }
+}
+
+/// Reports whether `manifest` declares at least one UI contribution, agent or
+/// build system whose text can be localized through `l10n/<language>.json`.
+pub(crate) fn has_localizable_contributions(manifest: &DeclarativePluginManifest) -> bool {
+    manifest.ui.as_ref().is_some_and(has_localizable_ui)
+        || !manifest.agents.is_empty()
+        || !manifest.build_systems.is_empty()
 }
 
 /// Reports whether `ui` declares at least one contribution whose title can be
 /// localized through `l10n/<language>.json`.
-pub(crate) fn has_localizable_ui(ui: &UIContributions) -> bool {
+fn has_localizable_ui(ui: &UIContributions) -> bool {
     !ui.tool_windows.is_empty()
         || !ui.windows.is_empty()
         || !ui.commands.is_empty()
@@ -121,9 +159,40 @@ pub(crate) fn has_localizable_ui(ui: &UIContributions) -> bool {
         || !ui.file_menus.is_empty()
 }
 
+/// Parses one translation file and validates the `ui`, `agents` and build
+/// sections against `manifest`. Any invalid section refuses the whole file.
+/// When a manifest declares only build systems, top-level parse errors use
+/// `plugin.build.invalidLocalization` and the file is parsed once.
+pub(crate) fn decode_contributions_localization(
+    text: &str,
+    manifest: &DeclarativePluginManifest,
+) -> Validation<UiLocalization> {
+    let has_ui = manifest.ui.as_ref().is_some_and(has_localizable_ui);
+    let has_agents = !manifest.agents.is_empty();
+    let has_build = !manifest.build_systems.is_empty();
+    let mut localized = UiLocalization::default();
+    if has_ui || has_agents {
+        let file: LocalizationFile = parse_localization_file(text, INVALID_UI_LOCALIZATION)?;
+        if let (Some(ui), Some(section)) = (manifest.ui.as_ref(), file.ui) {
+            fill_ui_titles(section, ui, &mut localized)?;
+        }
+        if has_agents {
+            if let Some(section) = file.agents {
+                fill_agent_names(section, &manifest.agents, &mut localized.agents)?;
+            }
+        }
+    }
+    if has_build {
+        let systems: Vec<_> = manifest.build_systems.iter().collect();
+        localized.build = Some(decode_build_localization(text, &systems)?);
+    }
+    Ok(localized)
+}
+
 /// Parses one translation file and validates its `ui` section against `ui`.
 /// Every ID must exist in the manifest and every title must be non-empty,
 /// free of control characters and within the manifest's 256-byte bound.
+#[cfg(test)]
 pub(crate) fn decode_ui_localization(
     text: &str,
     ui: &UIContributions,
@@ -133,6 +202,15 @@ pub(crate) fn decode_ui_localization(
         return Ok(UiLocalization::default());
     };
     let mut localized = UiLocalization::default();
+    fill_ui_titles(section, ui, &mut localized)?;
+    Ok(localized)
+}
+
+fn fill_ui_titles(
+    section: UiLocalizationFile,
+    ui: &UIContributions,
+    localized: &mut UiLocalization,
+) -> Validation<()> {
     collect_titles(
         section.tool_windows,
         "ui.toolWindows",
@@ -190,7 +268,32 @@ pub(crate) fn decode_ui_localization(
         },
         &mut localized.new_items,
     )?;
-    Ok(localized)
+    Ok(())
+}
+
+fn fill_agent_names(
+    entries: UniqueMap<AgentDisplayNameText>,
+    agents: &[AgentDeclaration],
+    target: &mut BTreeMap<String, String>,
+) -> Validation<()> {
+    for (id, entry) in entries.0 {
+        let field = format!("agents.{id}");
+        if !agents.iter().any(|agent| agent.id == id) {
+            return Err(rejection(
+                field,
+                "The plugin declares no agent under this ID.",
+            ));
+        }
+        if let Some(name) = entry.display_name {
+            lithe_plugin_agents::check_display_name(&name, &format!("{field}.displayName"))
+                .map_err(|error| PluginRejection {
+                    code: INVALID_UI_LOCALIZATION,
+                    ..error
+                })?;
+            target.insert(id, name);
+        }
+    }
+    Ok(())
 }
 
 fn collect_titles(
@@ -379,5 +482,77 @@ mod tests {
         let null_ui = r#"{"ui":null}"#;
         let err = decode_ui_localization(null_ui, &ui).unwrap_err();
         assert_eq!(err.code, INVALID_UI_LOCALIZATION);
+    }
+
+    #[test]
+    fn decodes_and_validates_agent_display_names() {
+        let manifest: DeclarativePluginManifest = validate_manifest_value(
+            serde_json::from_str(include_str!(
+                "../../../../shared/plugins/contract/v1/fixtures/agents/agents.plugin.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let fixture = include_str!(
+            "../../../../shared/plugins/contract/v1/fixtures/agents/l10n/zh-Hans.json"
+        );
+        let localized = decode_contributions_localization(fixture, &manifest).unwrap();
+        assert_eq!(localized.agent_display_name("example"), Some("示例智能体"));
+
+        for (broken, expected_field) in [
+            (
+                json!({ "agents": { "missing": { "displayName": "不存在" } } }),
+                Some("agents.missing"),
+            ),
+            (
+                json!({ "agents": { "example": { "displayName": "   " } } }),
+                Some("agents.example.displayName"),
+            ),
+            (
+                json!({ "agents": { "example": { "displayName": " leading" } } }),
+                Some("agents.example.displayName"),
+            ),
+            (
+                json!({ "agents": { "example": { "displayName": "x".repeat(65) } } }),
+                Some("agents.example.displayName"),
+            ),
+            (
+                json!({ "agents": { "example": { "displayName": "bad\nname" } } }),
+                Some("agents.example.displayName"),
+            ),
+            (
+                json!({ "agents": { "example": { "title": "wrong field" } } }),
+                None,
+            ),
+            (
+                json!({ "agents": { "example": { "displayName": 42 } } }),
+                None,
+            ),
+            (json!({ "agents": null }), None),
+        ] {
+            let err =
+                decode_contributions_localization(&broken.to_string(), &manifest).unwrap_err();
+            assert_eq!(err.code, INVALID_UI_LOCALIZATION, "{broken}");
+            assert_eq!(err.field.as_deref(), expected_field, "{broken}");
+        }
+    }
+
+    #[test]
+    fn build_only_plugin_reports_build_invalid_localization_on_parse_errors() {
+        let manifest: DeclarativePluginManifest = validate_manifest_value(
+            serde_json::from_str(include_str!(
+                "../../../../shared/plugins/contract/v1/fixtures/build-providers/build-provider-run-options.plugin.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        for invalid in [
+            "{not json",
+            r#"["not", "an", "object"]"#,
+            r#"{"buildSystems":{},"buildSystems":{}}"#,
+        ] {
+            let err = decode_contributions_localization(invalid, &manifest).unwrap_err();
+            assert_eq!(err.code, "plugin.build.invalidLocalization", "{invalid}");
+        }
     }
 }

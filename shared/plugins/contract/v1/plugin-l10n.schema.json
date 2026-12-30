@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Lithe-IDEA/Lithe-core-rust/main/shared/plugins/contract/v1/plugin-l10n.schema.json",
   "title": "Lithe plugin translation file (plugin contract v1)",
-  "description": "Shape of l10n/<language>.json in a plugin package, such as l10n/zh-Hans.json: the plugin's own text in one interface language. Every member is optional, and text it leaves out stays as written in plugin.json. Rules that JSON Schema cannot express (every ID, option value and heading must exist in plugin.json, a field is translated only when plugin.json has it, no key repeats) are defined in README.md and enforced by plugins.declarative.settingsState, which reports a file that breaks one with plugin.settings.invalidLocalization and applies none of it; the run configuration editor checks runConfigurationTypes and beforeLaunchTasks the same way and reports plugin.build.invalidLocalization; plugins.installed.contributions checks ui the same way and reports plugin.ui.invalidLocalization. Core ignores top-level members it does not know, so a file that also translates text a later host supports stays usable on older hosts; this schema lists only the members Core reads today.",
+  "description": "Shape of l10n/<language>.json in a plugin package, such as l10n/zh-Hans.json: the plugin's own text in one interface language. Every member is optional, and text it leaves out stays as written in plugin.json. Rules that JSON Schema cannot express (every ID, option value and heading must exist in plugin.json, a field is translated only when plugin.json has it, no key repeats) are defined in README.md and enforced by plugins.declarative.settingsState, which reports a file that breaks one with plugin.settings.invalidLocalization and applies none of it; runConfig.configurationTypes checks runConfigurationTypes and beforeLaunchTasks the same way and reports plugin.build.invalidLocalization; build.localizeOptions checks buildSystems, buildOptions and buildRunEditors the same way and reports plugin.build.invalidLocalization; plugins.installed.contributions checks ui and agents (reporting plugin.ui.invalidLocalization) and buildSystems, buildOptions and buildRunEditors (reporting plugin.build.invalidLocalization). Core ignores top-level members it does not know, so a file that also translates text a later host supports stays usable on older hosts; this schema lists only the members Core reads today.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -89,6 +89,12 @@
         }
       }
     },
+    "buildSystems": {
+      "description": "Text of buildSystems[] entries, by build system ID (displayName, run.<runID>.name and tasks.<taskID>.displayName). Option text stays under buildOptions and run editor labels stay under buildRunEditors. Core applies it in build.localizeOptions and plugins.installed.contributions.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])", "maxLength": 64 },
+      "additionalProperties": { "$ref": "#/$defs/buildSystemText" }
+    },
     "buildOptions": {
       "description": "Text of buildSystems[].options, by build system ID, then option ID. Core applies it to the manifest (build.localizeOptions), so every surface that shows an option shows it translated.",
       "type": "object",
@@ -98,6 +104,12 @@
         "propertyNames": { "pattern": "^[a-z][A-Za-z0-9]*(?![\\s\\S])", "maxLength": 120 },
         "additionalProperties": { "$ref": "#/$defs/optionText" }
       }
+    },
+    "agents": {
+      "description": "Text of agents[] entries, by agent ID. Core applies it in plugins.installed.contributions so agent lists and summaries show translated display names.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?![\\s\\S])", "maxLength": 64 },
+      "additionalProperties": { "$ref": "#/$defs/agentText" }
     },
     "ui": {
       "description": "Text of ui.* contributions, by contribution ID. Core applies it in plugins.installed.contributions so tool windows, application windows, commands and commit actions show translated titles.",
@@ -287,6 +299,57 @@
       "properties": {
         "title": { "$ref": "#/$defs/label" },
         "description": { "$ref": "#/$defs/description" }
+      }
+    },
+    "agentText": {
+      "description": "Translated display name of one agents[] entry.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "displayName": { "$ref": "#/$defs/agentDisplayName" }
+      }
+    },
+    "agentDisplayName": {
+      "description": "Agent display name: 1 to 64 characters without surrounding whitespace or control characters.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\u0000-\\u001f\\u007f]*\\S)?(?![\\s\\S])"
+    },
+    "buildSystemText": {
+      "description": "Translated labels of one buildSystems[] entry; option text stays under buildOptions and run editor labels stay under buildRunEditors.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "displayName": { "$ref": "#/$defs/label" },
+        "run": {
+          "description": "Translated names of buildSystems[].run[] entries that declare name, by run ID.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])", "maxLength": 64 },
+          "additionalProperties": { "$ref": "#/$defs/buildRunText" }
+        },
+        "tasks": {
+          "description": "Translated display names of buildSystems[].tasks[] entries, by task ID.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])", "maxLength": 64 },
+          "additionalProperties": { "$ref": "#/$defs/buildTaskText" }
+        }
+      }
+    },
+    "buildRunText": {
+      "description": "Translated name of one buildSystems[].run[] entry whose manifest declares name.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/label" }
+      }
+    },
+    "buildTaskText": {
+      "description": "Translated display name of one buildSystems[].tasks[] entry.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "displayName": { "$ref": "#/$defs/label" }
       }
     },
     "uiTitleText": {
