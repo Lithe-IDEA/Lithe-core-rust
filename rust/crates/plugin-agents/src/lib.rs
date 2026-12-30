@@ -988,7 +988,9 @@ fn is_short_id(value: &str) -> bool {
         && !value.ends_with('-')
 }
 
-fn check_display_name(name: &str, field: &str) -> Validation<()> {
+/// Validates an agent display name: 1 to 64 characters without surrounding
+/// spaces or control characters.
+pub fn check_display_name(name: &str, field: &str) -> Validation<()> {
     let trimmed = name.trim();
     if trimmed.is_empty()
         || trimmed.len() != name.len()
