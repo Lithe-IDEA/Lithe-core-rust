@@ -1,0 +1,27 @@
+{
+  "buildSystems": {
+    "gradle": {
+      "displayName": "Gradle 构建",
+      "run": {
+        "service": {
+          "name": "运行服务"
+        }
+      },
+      "tasks": {
+        "build": {
+          "displayName": "构建"
+        },
+        "custom": {
+          "displayName": "自定义任务"
+        }
+      }
+    }
+  },
+  "buildOptions": {
+    "gradle": {
+      "offline": {
+        "displayName": "离线模式"
+      }
+    }
+  }
+}

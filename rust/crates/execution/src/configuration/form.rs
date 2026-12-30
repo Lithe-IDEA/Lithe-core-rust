@@ -195,6 +195,9 @@ pub fn save_configuration(request: SaveConfigurationRequest) -> Result<Value, Co
         None => None,
     };
     let common = Common::read(&request.values, editor.arguments_field())?;
+    let saved_config = saved.as_ref().map(SavedEntry::configuration).transpose()?;
+    let (show_settings_before_launch, activate_tool_window, focus_tool_window) =
+        common.launch_options(saved_config.as_ref());
     let (stored, extension, mut errors) = match editor {
         Editor::Process(kind) => {
             let (stored, errors) = Draft::read(kind, &request.values)?.store(&root);
@@ -287,6 +290,21 @@ pub fn save_configuration(request: SaveConfigurationRequest) -> Result<Value, Co
         object,
         "allowMultipleInstances",
         stored.multiple.then(|| json!(true)),
+    );
+    set_or_remove(
+        object,
+        "showSettingsBeforeLaunch",
+        show_settings_before_launch.then(|| json!(true)),
+    );
+    set_or_remove(
+        object,
+        "activateToolWindow",
+        (!activate_tool_window).then(|| json!(false)),
+    );
+    set_or_remove(
+        object,
+        "focusToolWindow",
+        focus_tool_window.then(|| json!(true)),
     );
     let extensions = object
         .entry("extensions")
@@ -593,6 +611,18 @@ impl SavedEntry {
             json!(configuration.allow_multiple_instances),
         );
         values.insert(
+            "showSettingsBeforeLaunch".into(),
+            json!(configuration.show_settings_before_launch),
+        );
+        values.insert(
+            "activateToolWindow".into(),
+            json!(configuration.activate_tool_window),
+        );
+        values.insert(
+            "focusToolWindow".into(),
+            json!(configuration.focus_tool_window),
+        );
+        values.insert(
             editor.arguments_field().into(),
             json!(argument_text(&configuration.args)),
         );
@@ -657,6 +687,9 @@ fn common_default_values(arguments_field: &str) -> serde_json::Map<String, Value
     values.insert("workingDirectory".into(), json!("."));
     values.insert("environment".into(), json!([]));
     values.insert("beforeLaunch".into(), json!([]));
+    values.insert("showSettingsBeforeLaunch".into(), json!(false));
+    values.insert("activateToolWindow".into(), json!(true));
+    values.insert("focusToolWindow".into(), json!(false));
     values
 }
 
@@ -753,6 +786,7 @@ fn fields(kind: Kind, root: &Path, draft: &Draft, choices: StepChoices) -> Vec<V
         ]);
     }
     fields.push(field("beforeLaunch", "beforeLaunch").steps(choices));
+    fields.extend(launch_option_fields());
     fields.into_iter().map(|field| field.0).collect()
 }
 
@@ -773,9 +807,20 @@ fn declared_fields(run_type: &DeclaredRunType, choices: StepChoices) -> Vec<Valu
             field("environment", "environment"),
             field("beforeLaunch", "beforeLaunch").steps(choices),
         ]
+        .into_iter()
+        .chain(launch_option_fields())
         .map(|field| field.0),
     );
     fields
+}
+
+/// Common launch behavior checkboxes displayed with Before Launch options.
+fn launch_option_fields() -> [Field; 3] {
+    [
+        field("showSettingsBeforeLaunch", "checkbox"),
+        field("activateToolWindow", "checkbox"),
+        field("focusToolWindow", "checkbox"),
+    ]
 }
 
 /// One field description being built.
@@ -863,9 +908,20 @@ fn flag_value(
     key: &str,
     default: bool,
 ) -> Result<bool, CoreError> {
+    Ok(optional_flag_value(values, key, default)?.unwrap_or(default))
+}
+
+/// An optional checkbox editor value: absent keeps an existing saved value
+/// (`None`), `null` resets to `default`, and a boolean sets it explicitly.
+fn optional_flag_value(
+    values: &serde_json::Map<String, Value>,
+    key: &str,
+    default: bool,
+) -> Result<Option<bool>, CoreError> {
     match values.get(key) {
-        None | Some(Value::Null) => Ok(default),
-        Some(Value::Bool(value)) => Ok(*value),
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(default)),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
         Some(_) => Err(invalid_value(key)),
     }
 }
@@ -880,6 +936,12 @@ struct Common {
     environment: Vec<(String, String)>,
     /// The steps run before this one.
     before_launch: Vec<BeforeLaunchStep>,
+    /// Whether to open the editor before launch. `None` preserves the saved value.
+    show_settings_before_launch: Option<bool>,
+    /// Whether to activate the Run/Debug tool window. `None` preserves the saved value.
+    activate_tool_window: Option<bool>,
+    /// Whether to focus the Run/Debug tool window. `None` preserves the saved value.
+    focus_tool_window: Option<bool>,
 }
 
 /// The fields every editable run has, in the form they are saved.
@@ -919,7 +981,27 @@ impl Common {
                 }
                 Some(_) => return Err(invalid_value("beforeLaunch")),
             },
+            show_settings_before_launch: optional_flag_value(
+                values,
+                "showSettingsBeforeLaunch",
+                false,
+            )?,
+            activate_tool_window: optional_flag_value(values, "activateToolWindow", true)?,
+            focus_tool_window: optional_flag_value(values, "focusToolWindow", false)?,
         })
+    }
+
+    /// Resolves the three optional launch-behavior booleans against `saved`,
+    /// preserving saved values for keys omitted from the request.
+    fn launch_options(&self, saved: Option<&RunConfiguration>) -> (bool, bool, bool) {
+        (
+            self.show_settings_before_launch
+                .unwrap_or_else(|| saved.is_some_and(|c| c.show_settings_before_launch)),
+            self.activate_tool_window
+                .unwrap_or_else(|| saved.is_none_or(|c| c.activate_tool_window)),
+            self.focus_tool_window
+                .unwrap_or_else(|| saved.is_some_and(|c| c.focus_tool_window)),
+        )
     }
 
     /// The values in their saved form; a wrong value is added to `errors`.
@@ -997,6 +1079,9 @@ impl StoredCommon {
             before_launch: Vec::new(),
             disabled: false,
             allow_multiple_instances: self.multiple,
+            show_settings_before_launch: false,
+            activate_tool_window: true,
+            focus_tool_window: false,
             source: None,
             plugin: None,
             availability: None,

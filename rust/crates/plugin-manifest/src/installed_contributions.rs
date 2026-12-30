@@ -16,7 +16,9 @@
 //! sorted here and name their plugin by `pluginIndex`. Per-plugin sections keep the
 //! order of the request, which is the host's installed-version selection order.
 
-use super::ui_localization::{decode_ui_localization, has_localizable_ui, UiLocalization};
+use super::ui_localization::{
+    decode_contributions_localization, has_localizable_contributions, UiLocalization,
+};
 use super::*;
 use lithe_plugin_model::settings::LocalizationRequest;
 
@@ -125,10 +127,10 @@ pub fn installed_contributions_command(payload: Value) -> Result<Value, CoreErro
                 }
             },
         };
-        let ui_localization = match (localization, manifest.as_ref().and_then(|m| m.ui.as_ref())) {
-            (Some(request), Some(ui)) if has_localizable_ui(ui) => {
+        let ui_localization = match (localization, manifest.as_ref()) {
+            (Some(request), Some(manifest)) if has_localizable_contributions(manifest) => {
                 let (chosen, mut report) =
-                    request.select_with(|text| decode_ui_localization(text, ui));
+                    request.select_with(|text| decode_contributions_localization(text, manifest));
                 report["pluginIndex"] = json!(index);
                 report["pluginID"] = json!(&plugin.plugin_id);
                 catalog.localizations.push(report);
@@ -197,7 +199,13 @@ impl Catalog {
                 manifest
                     .build_systems
                     .iter()
-                    .map(lithe_build::BuildSystemDeclaration::presentation)
+                    .map(|system| {
+                        let mut view = system.presentation();
+                        if let Some(build_loc) = ui_localization.and_then(UiLocalization::build) {
+                            build_loc.apply_to_presentation(&system.id, &mut view);
+                        }
+                        view
+                    })
                     .collect(),
             );
             put(
@@ -247,10 +255,10 @@ impl Catalog {
                 );
             }
             self.add_ui(index, plugin_id, manifest, ui_localization);
-            if let Some(agents) = agent_plugin(index, plugin_id, manifest) {
+            if let Some(agents) = agent_plugin(index, plugin_id, manifest, ui_localization) {
                 self.agent_plugins.push((plugin_id.to_string(), agents));
             }
-            describe(&mut summary, manifest);
+            describe(&mut summary, manifest, ui_localization);
         }
         self.plugins.push(plugin);
         self.summaries
@@ -596,6 +604,7 @@ fn agent_plugin(
     index: usize,
     plugin_id: &str,
     manifest: &DeclarativePluginManifest,
+    ui_localization: Option<&UiLocalization>,
 ) -> Option<Value> {
     let agents = manifest.agents();
     let reads_usage = manifest
@@ -607,6 +616,7 @@ fn agent_plugin(
     }
     let mut roots: Vec<&str> = Vec::new();
     let mut icons = serde_json::Map::new();
+    let mut display_names = BTreeMap::new();
     for agent in agents {
         for root in agent
             .session_sources
@@ -622,6 +632,9 @@ fn agent_plugin(
                 icons.insert(agent.id.clone(), icon);
             }
         }
+        if let Some(name) = ui_localization.and_then(|l| l.agent_display_name(&agent.id)) {
+            display_names.insert(agent.id.as_str(), name);
+        }
     }
     let mut entry = json!({
         "pluginIndex": index,
@@ -629,6 +642,9 @@ fn agent_plugin(
         "displayName": manifest.display_name,
         "agents": agents.iter().map(|agent| &agent.id).collect::<Vec<_>>(),
     });
+    if !display_names.is_empty() {
+        entry["agentDisplayNames"] = json!(display_names);
+    }
     put(
         &mut entry,
         "permissions",
@@ -690,7 +706,11 @@ fn describe_runtime(plugin: &mut Value, manifest: &DeclarativePluginManifest) {
 /// Fills the Installed tab summary: names, permissions, the settings count,
 /// the capabilities in the order the detail shows them and how the plugin
 /// draws its interface.
-fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
+fn describe(
+    summary: &mut Value,
+    manifest: &DeclarativePluginManifest,
+    ui_localization: Option<&UiLocalization>,
+) {
     summary["name"] = json!(manifest.display_name);
     summary["vendor"] = json!(manifest.vendor.display_name);
     if !manifest.permissions.is_empty() {
@@ -739,7 +759,10 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
         }
     }
     for system in &manifest.build_systems {
-        let title = system.display_name();
+        let title = ui_localization
+            .and_then(UiLocalization::build)
+            .and_then(|build| build.system_display_name(&system.id))
+            .unwrap_or_else(|| system.display_name());
         let mut entry = capability("buildSystem", &system.id, title);
         if system.task_count() > 0 {
             entry["tasks"] = json!(system.task_count());
@@ -771,25 +794,46 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
             ));
         }
         for window in &ui.tool_windows {
-            capabilities.push(capability("toolWindow", &window.id, &window.title));
+            let title = ui_localization
+                .and_then(|l| l.tool_window_title(&window.id))
+                .unwrap_or(window.title.as_str());
+            capabilities.push(capability("toolWindow", &window.id, title));
         }
         for window in &ui.windows {
-            capabilities.push(capability("window", &window.id, &window.title));
+            let title = ui_localization
+                .and_then(|l| l.window_title(&window.id))
+                .unwrap_or(window.title.as_str());
+            capabilities.push(capability("window", &window.id, title));
         }
         for command in &ui.commands {
-            capabilities.push(capability("command", &command.id, &command.title));
+            let title = ui_localization
+                .and_then(|l| l.command_title(&command.id))
+                .unwrap_or(command.title.as_str());
+            capabilities.push(capability("command", &command.id, title));
         }
         for action in &ui.commit_actions {
-            capabilities.push(capability("commitAction", &action.id, &action.title));
+            let title = ui_localization
+                .and_then(|l| l.commit_action_title(&action.id))
+                .unwrap_or(action.title.as_str());
+            capabilities.push(capability("commitAction", &action.id, title));
         }
         for action in &ui.new_items {
-            capabilities.push(capability("newItem", &action.id, &action.title));
+            let title = ui_localization
+                .and_then(|l| l.new_item_title(&action.id))
+                .unwrap_or(action.title.as_str());
+            capabilities.push(capability("newItem", &action.id, title));
         }
         for editor in &ui.custom_editors {
-            capabilities.push(capability("customEditor", &editor.id, &editor.title));
+            let title = ui_localization
+                .and_then(|l| l.custom_editor_title(&editor.id))
+                .unwrap_or(editor.title.as_str());
+            capabilities.push(capability("customEditor", &editor.id, title));
         }
         for item in ui.file_menus.iter().flat_map(|menu| &menu.items) {
-            capabilities.push(capability("fileMenuItem", &item.id, &item.title));
+            let title = ui_localization
+                .and_then(|l| l.file_menu_item_title(&item.id))
+                .unwrap_or(item.title.as_str());
+            capabilities.push(capability("fileMenuItem", &item.id, title));
         }
     }
     for provider in &manifest.vcs_providers {
@@ -800,7 +844,10 @@ fn describe(summary: &mut Value, manifest: &DeclarativePluginManifest) {
         ));
     }
     for agent in manifest.agents() {
-        capabilities.push(capability("agent", &agent.id, &agent.display_name));
+        let title = ui_localization
+            .and_then(|l| l.agent_display_name(&agent.id))
+            .unwrap_or(agent.display_name.as_str());
+        capabilities.push(capability("agent", &agent.id, title));
     }
     put(summary, "capabilities", capabilities);
     put(summary, "interfaces", interfaces(manifest));

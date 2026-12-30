@@ -287,6 +287,18 @@
           "type": "boolean",
           "description": "Starting the configuration while it runs starts another instance beside it instead of stopping the running one."
         },
+        "showSettingsBeforeLaunch": {
+          "type": "boolean",
+          "description": "Open the configuration editor before launching; launching proceeds on confirm. Default false (omitted when false)."
+        },
+        "activateToolWindow": {
+          "type": "boolean",
+          "description": "Open or switch to the Run or Debug tool window when launching. Default true (omitted when true)."
+        },
+        "focusToolWindow": {
+          "type": "boolean",
+          "description": "Move keyboard focus to the Run or Debug tool window when launching. Effective only when activateToolWindow is true. Default false (omitted when false)."
+        },
         "source": { "type": "string" }
       },
       "additionalProperties": false,
