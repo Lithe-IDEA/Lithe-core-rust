@@ -144,6 +144,22 @@ pub struct UpdateOptionsRequest {
     /// project's.
     #[serde(default)]
     pub before_launch: Option<Vec<Value>>,
+    /// Open the configuration editor before launching; launching proceeds on
+    /// confirm. Omission preserves the saved value; `false` removes it unless
+    /// overriding a `true` value in the project layer.
+    #[serde(default)]
+    pub show_settings_before_launch: Option<bool>,
+    /// Open or switch to the Run or Debug tool window when launching. Omission
+    /// preserves the saved value; `true` removes it unless overriding a
+    /// `false` value in the project layer.
+    #[serde(default)]
+    pub activate_tool_window: Option<bool>,
+    /// Move keyboard focus to the Run or Debug tool window when launching.
+    /// Effective only when `activateToolWindow` is `true`. Omission preserves
+    /// the saved value; `false` removes it unless overriding a `true` value in
+    /// the project layer.
+    #[serde(default)]
+    pub focus_tool_window: Option<bool>,
     /// Host-owned local layer used to resolve the configuration first. A
     /// local edit is refused while it is set: only files can be changed.
     #[serde(default)]

@@ -47,7 +47,9 @@ pub use manifest::{
     activation_event, programs, validate_backend_run_types, validate_declarations, BackendRunType,
     BuildSystemDeclaration, DeclarationContext, ProviderProcess,
 };
-pub use option_text::build_localize_options_command;
+pub use option_text::{
+    build_localize_options_command, decode_build_localization, BuildLocalization,
+};
 pub use project_options::project_options_command;
 pub use run_start::{application::run_decode_application_command, run_decode_start_command};
 pub use run_types::{declared_run_types, RunTypePlugin, RunTypePlugins};

@@ -2121,7 +2121,10 @@ fn powershell_and_program_editors_store_their_own_choices() {
             "programArguments",
             "workingDirectory",
             "environment",
-            "beforeLaunch"
+            "beforeLaunch",
+            "showSettingsBeforeLaunch",
+            "activateToolWindow",
+            "focusToolWindow"
         ]
     );
     let save_program = |program: &str| {
@@ -2205,4 +2208,270 @@ fn entrypoint_runs_are_saved_per_entrypoint_without_a_target() {
         "example.Tool"
     );
     assert_eq!(save("Bad", "bad\u{0}")["ok"], false);
+}
+
+#[test]
+fn launch_behavior_options_round_trip_sparsely_across_commands() {
+    let root = temporary_root("launch-behavior-options");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+
+    let call = |command: &str, payload: serde_json::Value| {
+        let reply = run_config_command(command, payload);
+        assert_eq!(reply["ok"], true, "{command}: {reply}");
+        reply["data"].clone()
+    };
+
+    // New editor forms expose the three checkboxes with their defaults.
+    let form = call(
+        "runConfig.editorForm",
+        serde_json::json!({"root": root, "provider": "process.executable"}),
+    );
+    assert_eq!(form["values"]["showSettingsBeforeLaunch"], false);
+    assert_eq!(form["values"]["activateToolWindow"], true);
+    assert_eq!(form["values"]["focusToolWindow"], false);
+    for (id, kind) in [
+        ("showSettingsBeforeLaunch", "checkbox"),
+        ("activateToolWindow", "checkbox"),
+        ("focusToolWindow", "checkbox"),
+    ] {
+        let field = form["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["id"] == id)
+            .unwrap_or_else(|| panic!("missing field {id} in {form}"));
+        assert_eq!(field["kind"], kind);
+    }
+
+    // Saving defaults omits all three keys from the stored document.
+    let default_saved = call(
+        "runConfig.saveConfiguration",
+        serde_json::json!({
+            "root": root,
+            "provider": "process.executable",
+            "values": {
+                "name": "defaults",
+                "program": "echo",
+                "storeAsProjectFile": true,
+                "showSettingsBeforeLaunch": false,
+                "activateToolWindow": true,
+                "focusToolWindow": false
+            }
+        }),
+    );
+    assert_eq!(default_saved["status"], "saved", "{default_saved}");
+    let default_id = default_saved["id"].as_str().unwrap().to_string();
+    let project_doc =
+        changed_run_document(&default_saved, ".lithe/run/configurations.yaml").unwrap();
+    let entry = &project_doc["configurations"][0];
+    assert!(entry.get("showSettingsBeforeLaunch").is_none(), "{entry}");
+    assert!(entry.get("activateToolWindow").is_none(), "{entry}");
+    assert!(entry.get("focusToolWindow").is_none(), "{entry}");
+    apply_run_changes(&root, &default_saved);
+
+    // Non-default values (including focusToolWindow=true with activateToolWindow=false)
+    // persist verbatim in project storage and round-trip through resolve and editorForm.
+    let custom_saved = call(
+        "runConfig.saveConfiguration",
+        serde_json::json!({
+            "root": root,
+            "provider": "process.executable",
+            "configurationId": default_id,
+            "values": {
+                "name": "defaults",
+                "program": "echo",
+                "storeAsProjectFile": true,
+                "showSettingsBeforeLaunch": true,
+                "activateToolWindow": false,
+                "focusToolWindow": true
+            }
+        }),
+    );
+    assert_eq!(custom_saved["status"], "saved", "{custom_saved}");
+    let project_doc =
+        changed_run_document(&custom_saved, ".lithe/run/configurations.yaml").unwrap();
+    let entry = &project_doc["configurations"][0];
+    assert_eq!(entry["showSettingsBeforeLaunch"], true);
+    assert_eq!(entry["activateToolWindow"], false);
+    assert_eq!(entry["focusToolWindow"], true);
+    apply_run_changes(&root, &custom_saved);
+
+    let resolved = call("runConfig.resolve", serde_json::json!({"root": root}));
+    let listed = resolved["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == default_id.as_str())
+        .unwrap();
+    assert_eq!(listed["showSettingsBeforeLaunch"], true);
+    assert_eq!(listed["activateToolWindow"], false);
+    assert_eq!(listed["focusToolWindow"], true);
+
+    let reopened = call(
+        "runConfig.editorForm",
+        serde_json::json!({"root": root, "configurationId": default_id}),
+    );
+    assert_eq!(reopened["values"]["showSettingsBeforeLaunch"], true);
+    assert_eq!(reopened["values"]["activateToolWindow"], false);
+    assert_eq!(reopened["values"]["focusToolWindow"], true);
+
+    // Copying preserves all non-default options.
+    let copied = call(
+        "runConfig.copyConfiguration",
+        serde_json::json!({"root": root, "configurationId": default_id, "name": "copied"}),
+    );
+    let copy_id = copied["id"].as_str().unwrap().to_string();
+    let copy_doc = changed_run_document(&copied, ".lithe/run/configurations.yaml").unwrap();
+    let copy_entry = copy_doc["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == copy_id.as_str())
+        .unwrap();
+    assert_eq!(copy_entry["showSettingsBeforeLaunch"], true);
+    assert_eq!(copy_entry["activateToolWindow"], false);
+    assert_eq!(copy_entry["focusToolWindow"], true);
+    apply_run_changes(&root, &copied);
+
+    // saveConfiguration omitting these keys preserves saved values without clobbering.
+    let partial_save = call(
+        "runConfig.saveConfiguration",
+        serde_json::json!({
+            "root": root,
+            "provider": "process.executable",
+            "configurationId": default_id,
+            "values": {
+                "name": "defaults-renamed",
+                "program": "echo",
+                "storeAsProjectFile": true
+            }
+        }),
+    );
+    assert_eq!(partial_save["status"], "saved", "{partial_save}");
+    let project_doc =
+        changed_run_document(&partial_save, ".lithe/run/configurations.yaml").unwrap();
+    let entry = project_doc["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == default_id.as_str())
+        .unwrap();
+    assert_eq!(entry["showSettingsBeforeLaunch"], true);
+    assert_eq!(entry["activateToolWindow"], false);
+    assert_eq!(entry["focusToolWindow"], true);
+    apply_run_changes(&root, &partial_save);
+
+    // Local updateOptions overriding one field back to its default keeps an explicit
+    // override in local.yaml without clobbering the other two project values.
+    let local_override = call(
+        "runConfig.updateOptions",
+        serde_json::json!({
+            "root": root,
+            "scope": "local",
+            "configurationId": default_id,
+            "activateToolWindow": true
+        }),
+    );
+    let local_doc = changed_run_document(&local_override, ".lithe/run/local.yaml").unwrap();
+    let local_entry = local_doc["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == default_id.as_str())
+        .unwrap();
+    assert_eq!(local_entry["activateToolWindow"], true);
+    assert!(local_entry.get("showSettingsBeforeLaunch").is_none());
+    assert!(local_entry.get("focusToolWindow").is_none());
+    apply_run_changes(&root, &local_override);
+
+    let resolved = call("runConfig.resolve", serde_json::json!({"root": root}));
+    let listed = resolved["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == default_id.as_str())
+        .unwrap();
+    assert_eq!(listed["showSettingsBeforeLaunch"], true);
+    assert!(listed.get("activateToolWindow").is_none(), "{listed}");
+    assert_eq!(listed["focusToolWindow"], true);
+
+    // Setting only focusToolWindow to false in local writes an explicit false override
+    // while keeping activateToolWindow=true and inheriting showSettingsBeforeLaunch=true.
+    let local_focus_off = call(
+        "runConfig.updateOptions",
+        serde_json::json!({
+            "root": root,
+            "scope": "local",
+            "configurationId": default_id,
+            "focusToolWindow": false
+        }),
+    );
+    let local_doc = changed_run_document(&local_focus_off, ".lithe/run/local.yaml").unwrap();
+    let local_entry = local_doc["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == default_id.as_str())
+        .unwrap();
+    assert_eq!(local_entry["activateToolWindow"], true);
+    assert_eq!(local_entry["focusToolWindow"], false);
+    assert!(local_entry.get("showSettingsBeforeLaunch").is_none());
+    apply_run_changes(&root, &local_focus_off);
+
+    // saveEditorChanges updates a single flag without clobbering the others.
+    let editor_saved = call(
+        "runConfig.saveEditorChanges",
+        serde_json::json!({
+            "root": root,
+            "scope": "project",
+            "configurationId": copy_id,
+            "showSettingsBeforeLaunch": false,
+            "toolchain": { "runtimeExecutablePaths": {} }
+        }),
+    );
+    let project_doc =
+        changed_run_document(&editor_saved, ".lithe/run/configurations.yaml").unwrap();
+    let copy_entry = project_doc["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == copy_id.as_str())
+        .unwrap();
+    assert!(
+        copy_entry.get("showSettingsBeforeLaunch").is_none(),
+        "{copy_entry}"
+    );
+    assert_eq!(copy_entry["activateToolWindow"], false);
+    assert_eq!(copy_entry["focusToolWindow"], true);
+    apply_run_changes(&root, &editor_saved);
+
+    // Explicitly passing null in saveConfiguration resets all three to defaults sparsely.
+    let reset = call(
+        "runConfig.saveConfiguration",
+        serde_json::json!({
+            "root": root,
+            "provider": "process.executable",
+            "configurationId": default_id,
+            "values": {
+                "name": "defaults-renamed",
+                "program": "echo",
+                "storeAsProjectFile": true,
+                "showSettingsBeforeLaunch": null,
+                "activateToolWindow": null,
+                "focusToolWindow": null
+            }
+        }),
+    );
+    assert_eq!(reset["status"], "saved", "{reset}");
+    let project_doc = changed_run_document(&reset, ".lithe/run/configurations.yaml").unwrap();
+    let entry = project_doc["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == default_id.as_str())
+        .unwrap();
+    assert!(entry.get("showSettingsBeforeLaunch").is_none(), "{entry}");
+    assert!(entry.get("activateToolWindow").is_none(), "{entry}");
+    assert!(entry.get("focusToolWindow").is_none(), "{entry}");
 }
