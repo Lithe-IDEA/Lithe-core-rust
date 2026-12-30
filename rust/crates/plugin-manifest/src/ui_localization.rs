@@ -161,21 +161,28 @@ fn has_localizable_ui(ui: &UIContributions) -> bool {
 
 /// Parses one translation file and validates the `ui`, `agents` and build
 /// sections against `manifest`. Any invalid section refuses the whole file.
+/// When a manifest declares only build systems, top-level parse errors use
+/// `plugin.build.invalidLocalization` and the file is parsed once.
 pub(crate) fn decode_contributions_localization(
     text: &str,
     manifest: &DeclarativePluginManifest,
 ) -> Validation<UiLocalization> {
-    let file: LocalizationFile = parse_localization_file(text, INVALID_UI_LOCALIZATION)?;
+    let has_ui = manifest.ui.as_ref().is_some_and(has_localizable_ui);
+    let has_agents = !manifest.agents.is_empty();
+    let has_build = !manifest.build_systems.is_empty();
     let mut localized = UiLocalization::default();
-    if let (Some(ui), Some(section)) = (manifest.ui.as_ref(), file.ui) {
-        fill_ui_titles(section, ui, &mut localized)?;
-    }
-    if !manifest.agents.is_empty() {
-        if let Some(section) = file.agents {
-            fill_agent_names(section, &manifest.agents, &mut localized.agents)?;
+    if has_ui || has_agents {
+        let file: LocalizationFile = parse_localization_file(text, INVALID_UI_LOCALIZATION)?;
+        if let (Some(ui), Some(section)) = (manifest.ui.as_ref(), file.ui) {
+            fill_ui_titles(section, ui, &mut localized)?;
+        }
+        if has_agents {
+            if let Some(section) = file.agents {
+                fill_agent_names(section, &manifest.agents, &mut localized.agents)?;
+            }
         }
     }
-    if !manifest.build_systems.is_empty() {
+    if has_build {
         let systems: Vec<_> = manifest.build_systems.iter().collect();
         localized.build = Some(decode_build_localization(text, &systems)?);
     }
@@ -527,6 +534,25 @@ mod tests {
                 decode_contributions_localization(&broken.to_string(), &manifest).unwrap_err();
             assert_eq!(err.code, INVALID_UI_LOCALIZATION, "{broken}");
             assert_eq!(err.field.as_deref(), expected_field, "{broken}");
+        }
+    }
+
+    #[test]
+    fn build_only_plugin_reports_build_invalid_localization_on_parse_errors() {
+        let manifest: DeclarativePluginManifest = validate_manifest_value(
+            serde_json::from_str(include_str!(
+                "../../../../shared/plugins/contract/v1/fixtures/build-providers/build-provider-run-options.plugin.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        for invalid in [
+            "{not json",
+            r#"["not", "an", "object"]"#,
+            r#"{"buildSystems":{},"buildSystems":{}}"#,
+        ] {
+            let err = decode_contributions_localization(invalid, &manifest).unwrap_err();
+            assert_eq!(err.code, "plugin.build.invalidLocalization", "{invalid}");
         }
     }
 }

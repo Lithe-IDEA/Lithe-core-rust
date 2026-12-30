@@ -606,7 +606,7 @@ or removing a command fails until the table changes in the same commit.
 | `outputLinks.match` | Find the links plugin `outputLinkMatchers` declare in Run or Test console lines, as UTF-16 ranges with candidate paths or a backend function to resolve them, and the web addresses the lines print, as `url` links the host opens in the browser |
 | `outputLinks.decodeResolution` | Check a matcher's `resolve` function reply and return the 1-based file location to open, or `null` |
 | `build.detect` | Find every build-system instance the enabled plugins declare in a workspace, with models that need no process |
-| `build.localizeOptions` | Return the enabled build plugins' manifests with their option text in the interface language, naming the translation files to read first |
+| `build.localizeOptions` | Return the enabled build plugins' manifests with their `displayName`, `run[].name`, `tasks[].displayName`, option and run-editor text in the interface language, naming the translation files to read first |
 | `build.projectOptions` | Validate a native team's persisted Build options |
 | `build.resolveStoredOptions` | Merge checked team and machine-local Build preferences without I/O |
 | `build.resolveStoredInstanceOptions` | Resolve the accepted stored options for one declared build system and workspace-relative root without I/O |
@@ -6631,9 +6631,10 @@ files, places, mode?, order, items }`. `mode` is present for `replace` only, and
 an item is `{ id, title, function?, items?, icon?, separatorBefore? }`.
 `agentPlugins[]` lists, ordered by plugin
 ID, each plugin that declares agents or holds `agents.usage.read` as
-`{ pluginIndex, pluginID, displayName, agents, permissions?, sessionRoots?,
-icons? }`: agent IDs in declaration order, session roots as written and listed
-once, and each agent icon that names a package file, by agent ID. `summaries[]`
+`{ pluginIndex, pluginID, displayName, agents, agentDisplayNames?, permissions?, sessionRoots?,
+icons? }`: agent IDs in declaration order, optional translated display names
+keyed by agent ID (omitted when none is translated), session roots as written
+and listed once, and each agent icon that names a package file, by agent ID. `summaries[]`
 has one entry per request entry for the Installed tab, ordered by name
 compared after lowercasing, then by plugin ID, where a plugin without a valid
 manifest is named by its ID: `{ pluginIndex, pluginID, name?, vendor?,
