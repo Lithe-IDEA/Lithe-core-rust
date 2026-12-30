@@ -233,16 +233,22 @@ pub(super) fn update_configuration_options(
         }
     }
     // An empty local list must still hide a list the project names.
-    let project_names_steps = layers.project.document["configurations"]
+    let project_entry = layers.project.document["configurations"]
         .as_array()
         .into_iter()
         .flatten()
-        .any(|item| {
-            item["id"] == request.configuration_id
-                && item["beforeLaunch"]
-                    .as_array()
-                    .is_some_and(|steps| !steps.is_empty())
-        });
+        .find(|item| item["id"] == request.configuration_id);
+    let project_names_steps = project_entry.is_some_and(|item| {
+        item["beforeLaunch"]
+            .as_array()
+            .is_some_and(|steps| !steps.is_empty())
+    });
+    let project_bool = |key: &str, default: bool| {
+        project_entry
+            .and_then(|item| item.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(default)
+    };
     let local_layer = request.scope == "local";
     let configurations = document["configurations"]
         .as_array_mut()
@@ -261,6 +267,26 @@ pub(super) fn update_configuration_options(
         Some([]) if local_layer && project_names_steps => patch["beforeLaunch"] = json!([]),
         Some([]) => drop_steps = true,
         Some(steps) => patch["beforeLaunch"] = json!(steps),
+    }
+    // Keep an explicit default in the local layer when the project layer sets
+    // a non-default value; otherwise omit defaults for sparse serialization.
+    let mut drop_launch_options = Vec::new();
+    for (key, value, default) in [
+        (
+            "showSettingsBeforeLaunch",
+            request.show_settings_before_launch,
+            false,
+        ),
+        ("activateToolWindow", request.activate_tool_window, true),
+        ("focusToolWindow", request.focus_tool_window, false),
+    ] {
+        if let Some(value) = value {
+            if value == default && !(local_layer && project_bool(key, default) != default) {
+                drop_launch_options.push(key);
+            } else {
+                patch[key] = json!(value);
+            }
+        }
     }
     if provider == "build.provider" {
         if let Some(options) = &request.provider_run_options {
@@ -282,6 +308,9 @@ pub(super) fn update_configuration_options(
         }
         if drop_steps {
             target.remove("beforeLaunch");
+        }
+        for key in drop_launch_options {
+            target.remove(key);
         }
         for (key, value) in patch.as_object_mut().expect("patch is an object") {
             if key == "extensions" {
