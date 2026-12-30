@@ -131,6 +131,8 @@ async function edit(context: ContextReference) {
     const result = await backend.host.editor.applyEdits(context, {
       documentID: 'd1',
       expectedVersion: 3,
+      selectionBefore: { anchor: { line: 1, column: 1 }, active: { line: 1, column: 1 } },
+      selectionAfter: { anchor: { line: 1, column: 2 }, active: { line: 1, column: 1 } },
       edits: [{ range: { start: { line: 1, column: 1 }, end: { line: 1, column: 1 } }, text: 'x' }],
     });
     const applied: boolean = result.applied;

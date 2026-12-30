@@ -80,6 +80,36 @@ fn release_consent_is_a_close_acknowledgement_only() {
     }
 }
 
+// Start from the same versioned edit the host forwards. Legacy edits must
+// remain valid, but the endpoints must travel together with a nonempty batch.
+fn check_selection_variants(schema: &Validator, params: &Value) {
+    for field in ["selectionBefore", "selectionAfter"] {
+        let mut unpaired = params.clone();
+        unpaired.as_object_mut().unwrap().remove(field);
+        assert!(
+            !schema.is_valid(&unpaired),
+            "accepted a batch without {field}"
+        );
+        let mut invalid = params.clone();
+        invalid[field]["active"]["column"] = json!(0);
+        assert!(
+            !schema.is_valid(&invalid),
+            "accepted a zero column for {field}"
+        );
+    }
+    let mut empty = params.clone();
+    empty["edits"] = json!([]);
+    assert!(
+        !schema.is_valid(&empty),
+        "accepted an empty batch with selections"
+    );
+    let mut legacy = params.clone();
+    let object = legacy.as_object_mut().unwrap();
+    object.remove("selectionBefore");
+    object.remove("selectionAfter");
+    assert!(schema.is_valid(&legacy), "rejected an ordinary edit");
+}
+
 /// The schema's complaints about `instance`, empty when it is valid.
 fn schema_errors(validator: &Validator, instance: &Value) -> Vec<String> {
     validator
@@ -270,6 +300,24 @@ fn accepted_documents_of_the_other_contracts_pass_their_schemas() {
         if case["expected"]["status"] == "ok" {
             let label = format!("ui/view-results.json result of {name}");
             documents.push(("plugin-ui.schema.json", label, case["result"].clone()));
+        }
+    }
+
+    // Check the selection pair on the parameters the host forwards to the editor.
+    let selections = schema("editor-edit-selections.schema.json");
+    let protocol = read_json(&fixtures.join("backend").join("function-protocol.json"));
+    for case in protocol["hostRequests"].as_array().expect("host requests") {
+        let params = &case["params"];
+        if case["method"] == "lithe/host/editor/applyEdits"
+            && case["expected"]["forward"] == "editor"
+            && (params.get("selectionBefore").is_some() || params.get("selectionAfter").is_some())
+        {
+            check_selection_variants(&selections, params);
+            documents.push((
+                "editor-edit-selections.schema.json",
+                format!("backend/function-protocol.json request {}", case["name"]),
+                params.clone(),
+            ));
         }
     }
 

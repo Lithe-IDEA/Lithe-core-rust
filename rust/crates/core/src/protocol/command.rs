@@ -153,6 +153,8 @@ pub enum CoreCommand {
     /// Decides what a link or an image of a rendered Markdown document points at
     /// (`markdown.resolveReference`).
     MarkdownResolveReference,
+    /// Counts prose CJK characters, English words, characters, and paragraphs (`markdown.stats`).
+    MarkdownStats,
     /// Finds the site an HTML file is previewed as and the document's address in it
     /// (`htmlPreview.site`).
     HtmlPreviewSite,
@@ -1615,6 +1617,7 @@ impl CoreCommand {
             "markdown.toc" => Some(Self::MarkdownToc),
             "markdown.editPlan" => Some(Self::MarkdownEditPlan),
             "markdown.resolveReference" => Some(Self::MarkdownResolveReference),
+            "markdown.stats" => Some(Self::MarkdownStats),
             "htmlPreview.site" => Some(Self::HtmlPreviewSite),
             "htmlPreview.resolveRequest" => Some(Self::HtmlPreviewResolveRequest),
             "keymap.parseContext" => Some(Self::Keymap(KeymapCommand::ParseContext)),
