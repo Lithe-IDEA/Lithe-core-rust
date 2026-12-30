@@ -201,6 +201,7 @@ pub(crate) fn is_hot(method: &str) -> bool {
             method,
             "workspace.watchEvents"
                 | "workspace.filterChanges"
+                | "workspace.pluginWatchChanges"
                 | "lsp.workspaceFilesChanged"
                 | "git.classifyMetadataChanges"
                 | "git.classifyMetadataEffects"
@@ -284,6 +285,7 @@ mod tests {
             "document.lifecycle",
             "workspace.search",
             "workspace.filterChanges",
+            "workspace.pluginWatchChanges",
             "workspace.classifyVisibility",
             "git.classifyMetadataChanges",
             "debug.transport.handle",
