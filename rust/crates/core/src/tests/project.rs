@@ -1027,6 +1027,23 @@ fn markdown_toc_command_answers_the_shared_fixture() {
 }
 
 #[test]
+fn markdown_toc_command_rejects_inconsistent_block_bounds() {
+    for (count, index) in [(2, 2), (4_194_305, 1)] {
+        let request = serde_json::json!({
+            "id": "markdown-toc-bounds",
+            "command": "markdown.toc",
+            "payload": {
+                "headings": [{"blockIndex": index, "level": 1, "text": "Guide"}],
+                "blockCount": count
+            }
+        });
+        let response: Value = serde_json::from_str(&execute_json(&request.to_string()))
+            .expect("TOC response should be JSON");
+        assert_eq!(response["error"]["code"], "invalid_request", "{response}");
+    }
+}
+
+#[test]
 fn markdown_toc_command_rejects_a_payload_without_headings() {
     let response: Value = serde_json::from_str(&execute_json(
         r#"{"id":"markdown-toc-2","command":"markdown.toc","payload":{}}"#,

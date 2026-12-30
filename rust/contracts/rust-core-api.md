@@ -9599,11 +9599,12 @@ Shared examples: `rust/fixtures/editor/markdown-outline-v1.json`.
 
 and returns `{ "nodes": [...], "visibleRows": [...], "matchCount": 0, "hiddenBlocks": [...], "unfoldKeys": [...] }`.
 
+- The maximum block count is 4,194,304, enough for one block per byte in the largest desktop preview window. A missing or zero count is inferred from the highest heading index. A larger count or an index outside the block range returns `invalid_request` with detail `invalid_toc_block_range`.
 - Headings nest under the nearest preceding heading of a lower level; skipped levels nest once and compact hierarchical numbering (`1`, `1.1`, `1.1.1`) without zero placeholders.
 - Each node receives a stable `key` incorporating its parent key, heading level, normalized text, and 0-based sibling occurrence index so duplicate headings stay independently foldable and identifiable.
 - `tocCollapsed` only hides descendants in `visibleRows`; `bodyFolded` only hides section body blocks (`(blockIndex + 1)..sectionEndBlock`) in `hiddenBlocks`. The two fold states never alias.
 - Non-empty `query` matches heading text case-insensitively (and `number` when `numbering` is true), retains ancestor context rows with `directMatch: false`, and leaves `tocCollapsed` untouched.
-- When `jumpIndex` names a heading whose section or any ancestor section is in `bodyFolded`, `unfoldKeys` lists those folded keys in root-to-target order.
+- When `jumpIndex` names a heading whose section or any ancestor section is in `bodyFolded`, `unfoldKeys` lists those folded keys in root-to-target order. A stale key for a section that no longer has a body is ignored.
 
 Shared examples: `rust/fixtures/editor/markdown-toc-v1.json`.
 

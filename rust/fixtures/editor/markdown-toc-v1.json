@@ -129,7 +129,8 @@
         "numbering": false,
         "query": "",
         "tocCollapsed": [],
-        "bodyFolded": ["2:Empty#0"]
+        "bodyFolded": ["2:Empty#0"],
+        "jumpIndex": 0
       },
       "expected": {
         "nodes": [

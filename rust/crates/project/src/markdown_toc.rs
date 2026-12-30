@@ -6,6 +6,7 @@
 //! plans. Both host native preview and standalone Markdown views share this
 //! contract via `rust/fixtures/editor/markdown-toc-v1.json`.
 
+use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -116,9 +117,29 @@ pub struct MarkdownTocResponse {
     pub unfold_keys: Vec<String>,
 }
 
+// The desktop parses at most a 4 MiB source window. Even one block per
+// byte must fit, but a sparse request cannot justify a larger bitmap.
+const MAX_TOC_BLOCKS: usize = 4 * 1024 * 1024;
+
 /// Projects heading hierarchy, numbering, TOC visibility, hidden body blocks,
 /// and jump-unfold keys from parsed headings.
-pub fn project_toc(request: MarkdownTocRequest) -> MarkdownTocResponse {
+///
+/// # Errors
+/// Returns an invalid request error if the declared block range cannot
+/// contain the supplied headings or exceeds the preview window limit.
+pub fn project_toc(request: MarkdownTocRequest) -> Result<MarkdownTocResponse, CoreError> {
+    let limit = if request.block_count == 0 {
+        MAX_TOC_BLOCKS
+    } else {
+        request.block_count
+    };
+    if limit > MAX_TOC_BLOCKS || request.headings.iter().any(|h| h.block_index >= limit) {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Invalid Markdown TOC block range",
+        )
+        .with_details("invalid_toc_block_range"));
+    }
     let mut nodes: Vec<MarkdownTocNode> = Vec::with_capacity(request.headings.len());
     let mut stack: Vec<(u8, usize)> = Vec::new();
     let mut sibling_counts: HashMap<Option<usize>, usize> = HashMap::new();
@@ -209,13 +230,13 @@ pub fn project_toc(request: MarkdownTocRequest) -> MarkdownTocResponse {
     let hidden_blocks = compute_hidden_blocks(&nodes, block_count, &body_folded);
     let unfold_keys = compute_unfold_keys(&nodes, request.jump_index, &body_folded);
 
-    MarkdownTocResponse {
+    Ok(MarkdownTocResponse {
         nodes,
         visible_rows,
         match_count,
         hidden_blocks,
         unfold_keys,
-    }
+    })
 }
 
 fn collapse_whitespace(raw: &str) -> String {
@@ -352,8 +373,8 @@ fn compute_unfold_keys(
     chain
         .into_iter()
         .filter_map(|idx| {
-            let key = &nodes[idx].key;
-            body_folded.contains(key.as_str()).then(|| key.clone())
+            let node = &nodes[idx];
+            (node.foldable && body_folded.contains(node.key.as_str())).then(|| node.key.clone())
         })
         .collect()
 }
@@ -373,7 +394,8 @@ mod tests {
             let name = case["name"].as_str().expect("case name");
             let request: MarkdownTocRequest =
                 serde_json::from_value(case["request"].clone()).expect("case request");
-            let actual = serde_json::to_value(project_toc(request)).expect("response json");
+            let actual = serde_json::to_value(project_toc(request).expect("valid TOC request"))
+                .expect("response json");
             assert_eq!(actual, case["expected"], "{name}");
         }
     }
@@ -410,7 +432,8 @@ mod tests {
             toc_collapsed: vec!["1:Guide#0".into()],
             body_folded: vec!["1:Guide#0\n2:Install#0".into()],
             jump_index: Some(1),
-        });
+        })
+        .expect("valid nested headings");
 
         assert_eq!(response.visible_rows.len(), 1);
         assert!(response.visible_rows[0].toc_collapsed);
