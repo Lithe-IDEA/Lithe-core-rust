@@ -4094,6 +4094,225 @@ fn build_option_text_is_translated_in_the_manifest() {
     assert_eq!(plain, json!({"manifests": [manifest], "localizations": []}));
 }
 
+#[test]
+fn build_systems_localization_translates_names_runs_and_tasks_with_fallback_and_strict_rejection() {
+    use crate::build::build_localize_options_command;
+    let mut manifest: Value = serde_json::from_str(contract_file!(
+        "fixtures/build-providers/build-provider-run-options.plugin.json"
+    ))
+    .unwrap();
+    manifest["buildSystems"][0]["run"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "unnamed",
+            "source": "provider",
+            "fromTargets": { "tags": ["application"] },
+            "arguments": [],
+            "execution": "application"
+        }));
+    assert_eq!(validate(manifest.clone())["status"], "ok");
+
+    let localize = |language: &str, files: Option<Value>| {
+        let mut plugin = json!({ "manifest": manifest });
+        if let Some(files) = files {
+            plugin["localizations"] = files;
+        }
+        build_localize_options_command::<Manifest>(
+            json!({ "language": language, "plugins": [plugin] }),
+        )
+        .unwrap()
+    };
+
+    // Pass 1: asks for zh-Hans-CN -> zh-Hans -> zh without mutating manifest.
+    let plan = localize("zh-Hans-CN", None);
+    assert_eq!(plan["manifests"][0], manifest);
+    assert_eq!(plan["localizations"][0]["readRequired"], true);
+    assert_eq!(
+        plan["localizations"][0]["candidates"],
+        json!(["l10n/zh-Hans-CN.json", "l10n/zh-Hans.json", "l10n/zh.json"])
+    );
+
+    // Pass 2: fixture translates buildSystem displayName, run name, both tasks, and option.
+    let fixture = contract_file!("fixtures/build-providers/l10n/zh-Hans.json");
+    let broken_regional = json!({
+        "buildSystems": { "gradle": { "tasks": { "unknown": { "displayName": "无效" } } } }
+    })
+    .to_string();
+    let translated = localize(
+        "zh-Hans-CN",
+        Some(json!({
+            "l10n/zh-Hans-CN.json": broken_regional,
+            "l10n/zh-Hans.json": fixture,
+            "l10n/zh.json": json!({ "buildSystems": { "gradle": { "displayName": "中文兜底" } } }).to_string()
+        })),
+    );
+    let report = &translated["localizations"][0];
+    assert_eq!(report["applied"], "l10n/zh-Hans.json", "{translated}");
+    assert_eq!(report["rejected"][0]["path"], "l10n/zh-Hans-CN.json");
+    assert_eq!(
+        report["rejected"][0]["error"]["code"],
+        "plugin.build.invalidLocalization"
+    );
+    let system = &translated["manifests"][0]["buildSystems"][0];
+    assert_eq!(system["displayName"], "Gradle 构建");
+    assert_eq!(system["run"][0]["name"], "运行服务");
+    assert_eq!(system["tasks"][0]["displayName"], "构建");
+    assert_eq!(system["tasks"][1]["displayName"], "自定义任务");
+    assert_eq!(system["options"][0]["displayName"], "离线模式");
+    // IDs and ordering remain invariant.
+    assert_eq!(system["id"], manifest["buildSystems"][0]["id"]);
+    let orig_task_ids: Vec<_> = manifest["buildSystems"][0]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].clone())
+        .collect();
+    let loc_task_ids: Vec<_> = system["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].clone())
+        .collect();
+    assert_eq!(orig_task_ids, loc_task_ids);
+    assert_eq!(validate(translated["manifests"][0].clone())["status"], "ok");
+
+    // Partial translation falls back to manifest wording.
+    let partial = localize(
+        "zh",
+        Some(json!({
+            "l10n/zh.json": json!({
+                "buildSystems": { "gradle": { "tasks": { "build": { "displayName": "编译" } } } }
+            }).to_string()
+        })),
+    );
+    assert_eq!(
+        partial["manifests"][0]["buildSystems"][0]["displayName"],
+        "Gradle"
+    );
+    assert_eq!(
+        partial["manifests"][0]["buildSystems"][0]["run"][0]["name"],
+        "Run Service"
+    );
+    assert_eq!(
+        partial["manifests"][0]["buildSystems"][0]["tasks"][0]["displayName"],
+        "编译"
+    );
+    assert_eq!(
+        partial["manifests"][0]["buildSystems"][0]["tasks"][1]["displayName"],
+        "Custom"
+    );
+
+    // Strict whole-file rejections.
+    for (broken, what) in [
+        (
+            json!({ "buildSystems": { "unknown": { "displayName": "x" } } }),
+            "undeclared build system",
+        ),
+        (
+            json!({ "buildSystems": { "gradle": { "run": { "missing": { "name": "x" } } } } }),
+            "undeclared run ID",
+        ),
+        (
+            json!({ "buildSystems": { "gradle": { "run": { "unnamed": { "name": "x" } } } } }),
+            "run entry without manifest name",
+        ),
+        (
+            json!({ "buildSystems": { "gradle": { "run": { "service": { "name": "Run ${target}" } } } } }),
+            "template variable in provider run name",
+        ),
+        (
+            json!({ "buildSystems": { "gradle": { "tasks": { "missing": { "displayName": "x" } } } } }),
+            "undeclared task ID",
+        ),
+        (
+            json!({ "buildSystems": { "gradle": { "options": {} } } }),
+            "unknown field options under buildSystems",
+        ),
+        (
+            json!({ "buildSystems": { "gradle": { "displayName": 123 } } }),
+            "non-string displayName",
+        ),
+        (
+            json!({ "buildSystems": { "gradle": { "displayName": "" } } }),
+            "empty displayName",
+        ),
+        (
+            json!({ "buildSystems": { "gradle": { "displayName": "x".repeat(121) } } }),
+            "overlength displayName",
+        ),
+        (
+            json!({ "buildSystems": { "gradle": { "displayName": "好的" }, "unknown": {} } }),
+            "mixed valid and invalid rejects whole file",
+        ),
+    ] {
+        let refused = localize("zh", Some(json!({ "l10n/zh.json": broken.to_string() })));
+        let report = &refused["localizations"][0];
+        assert_eq!(report["applied"], Value::Null, "{what}: {refused}");
+        assert_eq!(
+            report["rejected"][0]["error"]["code"], "plugin.build.invalidLocalization",
+            "{what}: {refused}"
+        );
+        assert_eq!(refused["manifests"][0], manifest, "{what}");
+    }
+
+    // Build systems with no options and no run editors still receive localization reports.
+    let minimal = json!({
+        "schemaVersion": 0,
+        "id": "dev.lithe.test.minimal-build",
+        "displayName": "Minimal Build",
+        "version": "0.1.0",
+        "pluginAPIVersion": 0,
+        "requires": { "buildSystems": 0 },
+        "vendor": { "id": "dev.lithe", "displayName": "Lithe", "signatureRequirement": "publisherPackage" },
+        "permissions": ["process.build"],
+        "activationEvents": ["onBuildSystem:simple"],
+        "languages": [],
+        "buildSystems": [{
+            "id": "simple",
+            "displayName": "Simple Tool",
+            "detection": { "markers": ["simple.cfg"] },
+            "invocation": { "executables": [{ "kind": "command", "command": "simple" }] },
+            "tasks": [{
+                "id": "check",
+                "displayName": "Check",
+                "group": "verification",
+                "scopes": ["workspace"],
+                "arguments": ["check"]
+            }]
+        }]
+    });
+    let minimal_localized = build_localize_options_command::<Manifest>(json!({
+        "language": "zh-Hans",
+        "plugins": [{
+            "manifest": minimal,
+            "localizations": {
+                "l10n/zh-Hans.json": json!({
+                    "buildSystems": {
+                        "simple": {
+                            "displayName": "简易工具",
+                            "tasks": { "check": { "displayName": "检查" } }
+                        }
+                    }
+                }).to_string()
+            }
+        }]
+    }))
+    .unwrap();
+    assert_eq!(
+        minimal_localized["localizations"][0]["applied"],
+        "l10n/zh-Hans.json"
+    );
+    assert_eq!(
+        minimal_localized["manifests"][0]["buildSystems"][0]["displayName"],
+        "简易工具"
+    );
+    assert_eq!(
+        minimal_localized["manifests"][0]["buildSystems"][0]["tasks"][0]["displayName"],
+        "检查"
+    );
+}
+
 /// A plugin update may drop an option the user had set; detection names it
 /// in droppedOptions. Its stored value can be removed, so the host can clear
 /// what no longer applies, but nothing else can be written for it.
