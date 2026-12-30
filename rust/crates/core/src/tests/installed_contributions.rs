@@ -271,7 +271,6 @@ fn installed_contributions_localizes_ui_agents_and_build_systems_with_fallback_a
         "activationEvents": [
             "onView:dev.lithe.test.fulll10n.panel",
             "onCommand:dev.lithe.test.fulll10n.open",
-            "onAgent:alpha",
             "onBuildSystem:sample"
         ],
         "ui": {
@@ -390,7 +389,10 @@ fn installed_contributions_localizes_ui_agents_and_build_systems_with_fallback_a
     }));
     assert_eq!(localized["ok"], true, "{localized}");
     let data = &localized["data"];
-    assert_eq!(data["localizations"][0]["applied"], "l10n/zh-Hans.json");
+    assert_eq!(
+        data["localizations"][0]["applied"], "l10n/zh-Hans.json",
+        "{localized}"
+    );
     assert_eq!(
         data["localizations"][0]["rejected"][0]["path"],
         "l10n/zh-Hans-CN.json"
