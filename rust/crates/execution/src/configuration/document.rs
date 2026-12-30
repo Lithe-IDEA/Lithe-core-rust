@@ -216,6 +216,18 @@ pub struct RunConfiguration {
     /// beside it instead of stopping the running one first. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_multiple_instances: bool,
+    /// Open the configuration editor before launching; launching proceeds on
+    /// confirm. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_settings_before_launch: bool,
+    /// Open or switch to the Run or Debug tool window when launching. On by
+    /// default.
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    pub activate_tool_window: bool,
+    /// Move keyboard focus to the Run or Debug tool window when launching.
+    /// Effective only when `activateToolWindow` is `true`. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focus_tool_window: bool,
     /// Layer the resolved entry last took a value from: `generated`,
     /// `project` or `local`. Computed by resolution; never read from a layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,4 +243,73 @@ pub struct RunConfiguration {
 
 fn dot() -> String {
     ".".to_string()
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_options_default_when_omitted_and_serialize_sparsely() {
+        let minimal: RunConfiguration = serde_json::from_value(json!({
+            "id": "user:demo",
+            "name": "Demo",
+            "provider": "process.executable"
+        }))
+        .unwrap();
+        assert!(!minimal.show_settings_before_launch);
+        assert!(minimal.activate_tool_window);
+        assert!(!minimal.focus_tool_window);
+
+        let encoded = serde_json::to_value(&minimal).unwrap();
+        assert!(encoded.get("showSettingsBeforeLaunch").is_none());
+        assert!(encoded.get("activateToolWindow").is_none());
+        assert!(encoded.get("focusToolWindow").is_none());
+
+        let configured: RunConfiguration = serde_json::from_value(json!({
+            "id": "user:demo",
+            "name": "Demo",
+            "provider": "process.executable",
+            "showSettingsBeforeLaunch": true,
+            "activateToolWindow": false,
+            "focusToolWindow": true
+        }))
+        .unwrap();
+        assert!(configured.show_settings_before_launch);
+        assert!(!configured.activate_tool_window);
+        assert!(configured.focus_tool_window);
+
+        let encoded = serde_json::to_value(&configured).unwrap();
+        assert_eq!(encoded["showSettingsBeforeLaunch"], json!(true));
+        assert_eq!(encoded["activateToolWindow"], json!(false));
+        assert_eq!(encoded["focusToolWindow"], json!(true));
+    }
+
+    #[test]
+    fn launch_options_reject_non_boolean_values() {
+        for field in [
+            "showSettingsBeforeLaunch",
+            "activateToolWindow",
+            "focusToolWindow",
+        ] {
+            let mut value = json!({
+                "id": "user:demo",
+                "name": "Demo",
+                "provider": "process.executable"
+            });
+            value[field] = json!("yes");
+            assert!(
+                serde_json::from_value::<RunConfiguration>(value).is_err(),
+                "{field} should reject non-boolean values"
+            );
+        }
+    }
 }

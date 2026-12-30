@@ -5279,6 +5279,28 @@ configuration runs, starting it again stops the running process first; with
 `allowMultipleInstances` the host starts another process beside it and keeps a
 console for each.
 
+Every configuration also supports three optional launch-behavior booleans
+matching IntelliJ IDEA's *Before launch* checkboxes:
+
+- `showSettingsBeforeLaunch` (default `false`, omitted when `false`): open the
+  edit dialog before launching, and proceed with the launch on confirm.
+- `activateToolWindow` (default `true`, omitted when `true`): open or switch
+  to the Run or Debug tool window on launch.
+- `focusToolWindow` (default `false`, omitted when `false`): move keyboard
+  focus to the Run or Debug tool window on launch. Core stores and round-trips
+  both booleans independently; at launch time `focusToolWindow` takes effect
+  only when `activateToolWindow` is `true`, and hosts may disable the checkbox
+  while keeping its saved value when `activateToolWindow` is `false`.
+
+`runConfig.editorForm` includes these three `checkbox` fields after
+`beforeLaunch`. In `runConfig.saveConfiguration`, omitting one preserves the
+saved value on edit (or uses its default when creating a new configuration),
+while `null` resets it to its default. In `runConfig.updateOptions` and
+`runConfig.saveEditorChanges`, each field is an optional boolean: omission
+preserves the saved value without clobbering the others; setting a field to its
+default removes it unless the `local` layer must record an explicit override
+over a non-default value in the `project` layer.
+
 `runConfig.saveConfiguration` accepts `{root, provider, runType?,
 configurationId?, values, plugins?, runTypePlugins?}`. It replies `{status: "invalid", errors: [{field, code}]}`
 when a value is wrong, else `{status: "saved", id, changes}`. `code` is
