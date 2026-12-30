@@ -273,6 +273,22 @@ fn accepted_documents_of_the_other_contracts_pass_their_schemas() {
         }
     }
 
+    // Check the selection pair on the parameters the host forwards to the editor.
+    let protocol = read_json(&fixtures.join("backend").join("function-protocol.json"));
+    for case in protocol["hostRequests"].as_array().expect("host requests") {
+        let params = &case["params"];
+        if case["method"] == "lithe/host/editor/applyEdits"
+            && case["expected"]["forward"] == "editor"
+            && (params.get("selectionBefore").is_some() || params.get("selectionAfter").is_some())
+        {
+            documents.push((
+                "editor-edit-selections.schema.json",
+                format!("backend/function-protocol.json request {}", case["name"]),
+                params.clone(),
+            ));
+        }
+    }
+
     // Color decoration registration options and results Core accepts; the
     // rejected ones break rules the schema leaves to Core.
     let editor = read_json(&fixtures.join("editor").join("editor-providers.json"));
