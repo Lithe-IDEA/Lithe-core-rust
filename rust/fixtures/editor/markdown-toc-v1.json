@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "skipped levels compact numbering and nest once without zero gaps",
+      "request": {
+        "headings": [
+          { "level": 1, "text": "Overview", "blockIndex": 0, "start": 0, "line": 1 },
+          { "level": 3, "text": "Quick Start", "blockIndex": 2, "start": 20, "line": 4 },
+          { "level": 4, "text": "Install", "blockIndex": 4, "start": 50, "line": 8 },
+          { "level": 2, "text": "Advanced", "blockIndex": 6, "start": 90, "line": 12 },
+          { "level": 3, "text": "Install", "blockIndex": 8, "start": 120, "line": 16 }
+        ],
+        "blockCount": 10,
+        "numbering": true,
+        "query": "",
+        "tocCollapsed": [],
+        "bodyFolded": []
+      },
+      "expected": {
+        "nodes": [
+          { "index": 0, "key": "1:Overview#0", "level": 1, "text": "Overview", "number": "1", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 0, "sectionEndBlock": 10, "foldable": true, "start": 0, "line": 1 },
+          { "index": 1, "key": "1:Overview#0\n3:Quick Start#0", "level": 3, "text": "Quick Start", "number": "1.1", "depth": 1, "parent": 0, "hasChildren": true, "blockIndex": 2, "sectionEndBlock": 6, "foldable": true, "start": 20, "line": 4 },
+          { "index": 2, "key": "1:Overview#0\n3:Quick Start#0\n4:Install#0", "level": 4, "text": "Install", "number": "1.1.1", "depth": 2, "parent": 1, "hasChildren": false, "blockIndex": 4, "sectionEndBlock": 6, "foldable": true, "start": 50, "line": 8 },
+          { "index": 3, "key": "1:Overview#0\n2:Advanced#0", "level": 2, "text": "Advanced", "number": "1.2", "depth": 1, "parent": 0, "hasChildren": true, "blockIndex": 6, "sectionEndBlock": 10, "foldable": true, "start": 90, "line": 12 },
+          { "index": 4, "key": "1:Overview#0\n2:Advanced#0\n3:Install#0", "level": 3, "text": "Install", "number": "1.2.1", "depth": 2, "parent": 3, "hasChildren": false, "blockIndex": 8, "sectionEndBlock": 10, "foldable": true, "start": 120, "line": 16 }
+        ],
+        "visibleRows": [
+          { "index": 0, "directMatch": true, "tocCollapsed": false, "bodyFolded": false },
+          { "index": 1, "directMatch": true, "tocCollapsed": false, "bodyFolded": false },
+          { "index": 2, "directMatch": true, "tocCollapsed": false, "bodyFolded": false },
+          { "index": 3, "directMatch": true, "tocCollapsed": false, "bodyFolded": false },
+          { "index": 4, "directMatch": true, "tocCollapsed": false, "bodyFolded": false }
+        ],
+        "matchCount": 0,
+        "hiddenBlocks": [],
+        "unfoldKeys": []
+      }
+    },
+    {
+      "name": "duplicate sibling headings get distinct keys and independent body folds",
+      "request": {
+        "headings": [
+          { "level": 2, "text": "安装", "blockIndex": 0, "start": 0, "line": 1 },
+          { "level": 3, "text": "macOS", "blockIndex": 2, "start": 20, "line": 4 },
+          { "level": 2, "text": "安装", "blockIndex": 4, "start": 40, "line": 8 },
+          { "level": 3, "text": "Windows", "blockIndex": 5, "start": 60, "line": 10 }
+        ],
+        "blockCount": 7,
+        "numbering": true,
+        "query": "安装",
+        "tocCollapsed": ["2:安装#0"],
+        "bodyFolded": ["2:安装#1"],
+        "jumpIndex": 3
+      },
+      "expected": {
+        "nodes": [
+          { "index": 0, "key": "2:安装#0", "level": 2, "text": "安装", "number": "1", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 0, "sectionEndBlock": 4, "foldable": true, "start": 0, "line": 1 },
+          { "index": 1, "key": "2:安装#0\n3:macOS#0", "level": 3, "text": "macOS", "number": "1.1", "depth": 1, "parent": 0, "hasChildren": false, "blockIndex": 2, "sectionEndBlock": 4, "foldable": true, "start": 20, "line": 4 },
+          { "index": 2, "key": "2:安装#1", "level": 2, "text": "安装", "number": "2", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 4, "sectionEndBlock": 7, "foldable": true, "start": 40, "line": 8 },
+          { "index": 3, "key": "2:安装#1\n3:Windows#0", "level": 3, "text": "Windows", "number": "2.1", "depth": 1, "parent": 2, "hasChildren": false, "blockIndex": 5, "sectionEndBlock": 7, "foldable": true, "start": 60, "line": 10 }
+        ],
+        "visibleRows": [
+          { "index": 0, "directMatch": true, "tocCollapsed": false, "bodyFolded": false },
+          { "index": 2, "directMatch": true, "tocCollapsed": false, "bodyFolded": true }
+        ],
+        "matchCount": 2,
+        "hiddenBlocks": [5, 6],
+        "unfoldKeys": ["2:安装#1"]
+      }
+    },
+    {
+      "name": "search retains ancestor context and matches numbers when numbering is on",
+      "request": {
+        "headings": [
+          { "level": 1, "text": "Guide", "blockIndex": 0, "start": 0, "line": 1 },
+          { "level": 2, "text": "Setup", "blockIndex": 1, "start": 10, "line": 2 },
+          { "level": 3, "text": "Tokens", "blockIndex": 2, "start": 20, "line": 3 }
+        ],
+        "blockCount": 4,
+        "numbering": true,
+        "query": "1.1.1",
+        "tocCollapsed": ["1:Guide#0"],
+        "bodyFolded": ["1:Guide#0", "1:Guide#0\n2:Setup#0\n3:Tokens#0"],
+        "jumpIndex": 2
+      },
+      "expected": {
+        "nodes": [
+          { "index": 0, "key": "1:Guide#0", "level": 1, "text": "Guide", "number": "1", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 0, "sectionEndBlock": 4, "foldable": true, "start": 0, "line": 1 },
+          { "index": 1, "key": "1:Guide#0\n2:Setup#0", "level": 2, "text": "Setup", "number": "1.1", "depth": 1, "parent": 0, "hasChildren": true, "blockIndex": 1, "sectionEndBlock": 4, "foldable": true, "start": 10, "line": 2 },
+          { "index": 2, "key": "1:Guide#0\n2:Setup#0\n3:Tokens#0", "level": 3, "text": "Tokens", "number": "1.1.1", "depth": 2, "parent": 1, "hasChildren": false, "blockIndex": 2, "sectionEndBlock": 4, "foldable": true, "start": 20, "line": 3 }
+        ],
+        "visibleRows": [
+          { "index": 0, "directMatch": false, "tocCollapsed": false, "bodyFolded": true },
+          { "index": 1, "directMatch": false, "tocCollapsed": false, "bodyFolded": false },
+          { "index": 2, "directMatch": true, "tocCollapsed": false, "bodyFolded": true }
+        ],
+        "matchCount": 1,
+        "hiddenBlocks": [1, 2, 3],
+        "unfoldKeys": ["1:Guide#0", "1:Guide#0\n2:Setup#0\n3:Tokens#0"]
+      }
+    },
+    {
+      "name": "empty heading list produces empty response",
+      "request": {
+        "headings": [],
+        "blockCount": 3,
+        "numbering": false,
+        "query": "intro",
+        "tocCollapsed": [],
+        "bodyFolded": []
+      },
+      "expected": {
+        "nodes": [],
+        "visibleRows": [],
+        "matchCount": 0,
+        "hiddenBlocks": [],
+        "unfoldKeys": []
+      }
+    },
+    {
+      "name": "empty section directly before next peer is not foldable",
+      "request": {
+        "headings": [
+          { "level": 2, "text": "Empty", "blockIndex": 0, "start": 0, "line": 1 },
+          { "level": 2, "text": "With Body", "blockIndex": 1, "start": 10, "line": 2 }
+        ],
+        "blockCount": 3,
+        "numbering": false,
+        "query": "",
+        "tocCollapsed": [],
+        "bodyFolded": ["2:Empty#0"]
+      },
+      "expected": {
+        "nodes": [
+          { "index": 0, "key": "2:Empty#0", "level": 2, "text": "Empty", "number": "1", "depth": 0, "parent": null, "hasChildren": false, "blockIndex": 0, "sectionEndBlock": 1, "foldable": false, "start": 0, "line": 1 },
+          { "index": 1, "key": "2:With Body#0", "level": 2, "text": "With Body", "number": "2", "depth": 0, "parent": null, "hasChildren": false, "blockIndex": 1, "sectionEndBlock": 3, "foldable": true, "start": 10, "line": 2 }
+        ],
+        "visibleRows": [
+          { "index": 0, "directMatch": true, "tocCollapsed": false, "bodyFolded": false },
+          { "index": 1, "directMatch": true, "tocCollapsed": false, "bodyFolded": false }
+        ],
+        "matchCount": 0,
+        "hiddenBlocks": [],
+        "unfoldKeys": []
+      }
+    }
+  ]
+}

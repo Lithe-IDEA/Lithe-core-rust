@@ -157,6 +157,7 @@ pub(crate) fn is_hot(method: &str) -> bool {
                 | "plugins.workflow"
                 | "markdown.render"
                 | "markdown.outline"
+                | "markdown.toc"
                 | "markdown.editPlan"
                 | "markdown.resolveReference"
                 | "htmlPreview.resolveRequest"

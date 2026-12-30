@@ -146,6 +146,8 @@ pub enum CoreCommand {
     MarkdownRender,
     /// Outlines the headings of shared Markdown as document symbols (`markdown.outline`).
     MarkdownOutline,
+    /// Projects native Markdown TOC hierarchy, numbering, filtering, and section folds (`markdown.toc`).
+    MarkdownToc,
     /// Plans bounded Markdown formatting and slash insertion ("markdown.editPlan").
     MarkdownEditPlan,
     /// Decides what a link or an image of a rendered Markdown document points at
@@ -1610,6 +1612,7 @@ impl CoreCommand {
             "process.listeningPorts" => Some(Self::ProcessListeningPorts),
             "markdown.render" => Some(Self::MarkdownRender),
             "markdown.outline" => Some(Self::MarkdownOutline),
+            "markdown.toc" => Some(Self::MarkdownToc),
             "markdown.editPlan" => Some(Self::MarkdownEditPlan),
             "markdown.resolveReference" => Some(Self::MarkdownResolveReference),
             "htmlPreview.site" => Some(Self::HtmlPreviewSite),

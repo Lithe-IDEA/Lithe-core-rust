@@ -733,6 +733,7 @@ or removing a command fails until the table changes in the same commit.
 | `markdown.render` | Renders and sanitizes shared Markdown |
 | `markdown.editPlan` | Plan Markdown formatting and slash insertions for an editable source window |
 | `markdown.outline` | Outlines the headings of shared Markdown as a document-symbol tree |
+| `markdown.toc` | Projects native Markdown TOC hierarchy, stable duplicate keys, hierarchical numbering, search filtering, hidden body blocks, and jump-unfold keys |
 | `markdown.resolveReference` | Decides what a link or an image of a rendered Markdown document points at |
 | `htmlPreview.site` | Names the folder an HTML file is previewed from and the file's address in it |
 | `htmlPreview.resolveRequest` | Decides what one request of an HTML preview serves |
@@ -9550,6 +9551,32 @@ older revision of the source, and bound the source size they send as they bound
 the preview's.
 
 Shared examples: `rust/fixtures/editor/markdown-outline-v1.json`.
+
+### Markdown native TOC projection
+
+`markdown.toc` accepts:
+
+```json
+{
+  "headings": [{ "level": 1, "text": "Title", "blockIndex": 0, "start": 0, "line": 1 }],
+  "blockCount": 4,
+  "numbering": true,
+  "query": "",
+  "tocCollapsed": [],
+  "bodyFolded": [],
+  "jumpIndex": null
+}
+```
+
+and returns `{ "nodes": [...], "visibleRows": [...], "matchCount": 0, "hiddenBlocks": [...], "unfoldKeys": [...] }`.
+
+- Headings nest under the nearest preceding heading of a lower level; skipped levels nest once and compact hierarchical numbering (`1`, `1.1`, `1.1.1`) without zero placeholders.
+- Each node receives a stable `key` incorporating its parent key, heading level, normalized text, and 0-based sibling occurrence index so duplicate headings stay independently foldable and identifiable.
+- `tocCollapsed` only hides descendants in `visibleRows`; `bodyFolded` only hides section body blocks (`(blockIndex + 1)..sectionEndBlock`) in `hiddenBlocks`. The two fold states never alias.
+- Non-empty `query` matches heading text case-insensitively (and `number` when `numbering` is true), retains ancestor context rows with `directMatch: false`, and leaves `tocCollapsed` untouched.
+- When `jumpIndex` names a heading whose section or any ancestor section is in `bodyFolded`, `unfoldKeys` lists those folded keys in root-to-target order.
+
+Shared examples: `rust/fixtures/editor/markdown-toc-v1.json`.
 
 ## HTML file preview
 
