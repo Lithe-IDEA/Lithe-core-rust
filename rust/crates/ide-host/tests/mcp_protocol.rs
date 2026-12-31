@@ -133,8 +133,20 @@ async fn check_session(mode: &'static str) {
                 );
             }
         }
-        // Both platforms currently expose the full catalog. A restricted
-        // descriptor makes a cached or unfiltered tools/list observable.
+        // The desktop can opt into read-only code queries independently of
+        // session search. Re-read the declaration even for modern discovery.
+        let code: Value =
+            serde_json::from_str(include_str!("../../../fixtures/ide-api/code-queries.json"))
+                .unwrap();
+        write_descriptor(&code["exposure"]);
+        let queries = client.request("tools/list", params.clone()).await;
+        assert_eq!(tool_names(&queries["tools"]), tool_names(&code["exposure"]));
+        for tool in queries["tools"].as_array().unwrap() {
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+            assert_eq!(tool["inputSchema"]["properties"]["limit"]["maximum"], 100);
+        }
+        // A restricted descriptor makes a cached tools/list observable.
         let restricted = json!([hosts["windows"][0]]);
         write_descriptor(&restricted);
         let list = client.request("tools/list", params).await;

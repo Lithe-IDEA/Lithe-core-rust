@@ -4,6 +4,7 @@
 pub mod failure_log;
 
 pub mod catalog;
+mod queries;
 
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -377,6 +378,7 @@ async fn call(
     ) {
         return response(error);
     }
+    let query = queries::plan(&request.name, &request.arguments);
     let (dispatcher, receiver, id) = {
         // Event-driven native hosts do not depend on WebView timer heartbeats.
         // Hold registration through enqueue so attaching cannot miss a pending request.
@@ -436,7 +438,10 @@ async fn call(
             "The IDE did not respond in time. Inspect operations before retrying a mutation.",
         ),
     };
-    response(result)
+    response(match query {
+        Some(plan) if result.get("error").is_none() => queries::project(&plan, result),
+        _ => result,
+    })
 }
 
 /// Local-only bridge entry point; external clients can call only the catalog above.
@@ -494,7 +499,11 @@ pub fn execute(action: &str, args: Value) -> Result<Value, String> {
                     && catalog::tools().iter().any(|tool| {
                         tool["name"] == name && tool["annotations"]["readOnlyHint"] == false
                     });
-                json!({"ok":true,"mutation":mutation})
+                let mut answer = json!({"ok":true,"mutation":mutation});
+                if let Some(plan) = queries::plan(name, &args["arguments"]) {
+                    answer["query"] = plan;
+                }
+                answer
             }
             Err(e) => e,
         });
@@ -723,6 +732,7 @@ mod tests {
         let (_fixture, broker, headers) = push_fixture_exposed(advertised);
         for (name, arguments, code) in [
             ("lithe_run_list", json!({}), "NOT_SUPPORTED"),
+            ("lithe_diagnostics", json!({}), "NOT_SUPPORTED"),
             (
                 "lithe_build_configure",
                 json!({"instanceID":"example:.","optionID":"offline","value":true,"settingsPath":"/fixture/settings.xml"}),
@@ -747,8 +757,48 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn broker_projects_the_claimed_code_query_and_preserves_errors() {
+        let (fixture, broker, headers) = push_fixture();
+        let error = failure("NOT_READY", "Project changed");
+        let location = json!({"path":"src/a.c","line":3,"column":2,"uri":"private"});
+        for (native, expected) in [
+            (
+                json!({"items":[location,{"path":"src/b.c","line":0,"column":0}],"languageServer":true}),
+                json!({"origin":"languageServer","truncated":true,
+                    "locations":[{"path":"src/a.c","line":4,"column":3}]}),
+            ),
+            (error.clone(), error),
+        ] {
+            let request = Json(Call {
+                name: "lithe_references".to_owned(),
+                arguments: json!({"path":"src/a.c","line":1,"column":1,"limit":1}),
+            });
+            let reply = async {
+                broker.queued.notified().await;
+                let polled = execute("poll", json!({"hostID":fixture.id})).unwrap();
+                let pending = &polled["requests"][0];
+                assert_eq!(pending["name"], "lithe_references");
+                let result = execute(
+                    "respond",
+                    json!({
+                        "hostID":fixture.id,"requestID":pending["requestID"],"result":native
+                    }),
+                )
+                .unwrap();
+                assert_eq!(result["delivered"], true);
+            };
+            let ((_, Json(answer)), ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(call(State(broker.clone()), headers.clone(), request), reply)
+            })
+            .await
+            .expect("query and response deadline");
+            assert_eq!(answer, expected);
+        }
+    }
+
     #[test]
-    fn a_host_without_a_declaration_opens_and_serves_the_catalog_except_session_tools() {
+    fn a_host_without_a_declaration_only_serves_legacy_workflows() {
         let root = std::env::temp_dir().join(format!("lithe-ide-undeclared-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let helper = root.join("helper");
