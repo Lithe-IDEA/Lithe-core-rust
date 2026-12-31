@@ -64,10 +64,15 @@ pub fn exposed_tools(exposure: &[ToolExposure]) -> Result<Vec<Value>, String> {
     Ok(result)
 }
 
-/// Tools a host serves only when it declares them. They read the local session records
-/// of the user's coding agents, which a host offers only while the user allows MCP
-/// clients to search them, so a host that declares nothing never serves them.
-pub const DECLARED_ONLY: [&str; 2] = ["lithe_sessions_search", "lithe_sessions_read"];
+/// Only clients that implement these workflows can opt in. Old hosts that omit
+/// an inventory must not advertise session data or any of the new code queries.
+pub const DECLARED_ONLY: [&str; 5] = [
+    "lithe_sessions_search",
+    "lithe_sessions_read",
+    crate::queries::TOOLS[0],
+    crate::queries::TOOLS[1],
+    crate::queries::TOOLS[2],
+];
 
 /// The tools a host serves. A host that declares no selection serves the whole
 /// catalog except [`DECLARED_ONLY`], so a platform keeps its workflow tools until it
@@ -124,6 +129,9 @@ pub fn tools() -> Vec<Value> {
         ("lithe_operations_list", "List retained IDE executions with their operationID, state and exit code.", "read", schema(json!({}), &[])),
         ("lithe_operation_output", "Read bounded output and state for one exact execution. Pass nextCursor to read incrementally. reset=true means output was cleared or truncated; never treats another execution as the same operation.", "read", schema(json!({"operationID":string(),"cursor":string()}), &["operationID"])),
         ("lithe_operation_stop", "Stop one exact execution. Never stops a newer execution occupying the same UI output slot. Requires execute permission.", "execute", schema(json!({"operationID":string()}), &["operationID"])),
+        ("lithe_diagnostics", "Read published build and language diagnostics for this project, optionally by path. One-based lines and UTF-16 columns. A snapshot never proves compilation passed. No build is started.", "read", crate::queries::schema(false)),
+        ("lithe_definition", "Find definitions at a one-based line and UTF-16 column. Uses the synchronized editor language session, otherwise reports a file-local approximation. Only project locations are returned.", "read", crate::queries::schema(true)),
+        ("lithe_references", "Find references at a one-based line and UTF-16 column. Uses the synchronized editor language session, otherwise reports a file-local approximation. Only project locations are returned.", "read", crate::queries::schema(true)),
         ("lithe_sessions_search", "Search the local session records of the coding agents whose sessions the user lets Lithe read. Every word of the query must appear. Returns at most 20 hits, each with the agent, session ID, time and a bounded excerpt, never a file path. Searches what Lithe has already indexed. Pass agent to search one agent's sessions. Served only while the user allows MCP clients to search local sessions.", "read", schema(json!({"query":string(),"agent":string()}), &["query"])),
         ("lithe_sessions_read", "Read the recorded messages of one local agent session, a bounded page at a time, from its start. Pass nextCursor to continue; it is valid only on this connection, so after a reconnect read from the start. hasMore=false ends the session. changed=true means the session file no longer holds what Lithe recorded. Pass agent when two agents have the session ID. Served only while the user allows MCP clients to search local sessions.", "read", schema(json!({"sessionID":string(),"agent":string(),"cursor":string()}), &["sessionID"])),
     ];
@@ -195,7 +203,9 @@ fn validate_catalog(
     }
     for (key, value) in values {
         let spec = properties.get(key).ok_or_else(invalid)?;
-        if !valid_value(spec, value) {
+        if !valid_value(spec, value)
+            || (key == "path" && !value.as_str().is_some_and(crate::queries::valid_path))
+        {
             return Err(invalid());
         }
     }
@@ -208,7 +218,14 @@ fn valid_value(spec: &Value, value: &Value) -> bool {
     if let Some(variants) = spec["anyOf"].as_array() {
         return variants.iter().any(|variant| valid_value(variant, value));
     }
+    if let Some(choices) = spec["enum"].as_array() {
+        return choices.contains(value);
+    }
     match spec["type"].as_str() {
+        Some("integer") => value.as_u64().is_some_and(|n| {
+            n >= spec["minimum"].as_u64().unwrap_or(0)
+                && n <= spec["maximum"].as_u64().unwrap_or(u64::MAX)
+        }),
         Some("string") => value
             .as_str()
             .is_some_and(|s| s.len() <= 4096 && !s.contains('\0')),
@@ -446,7 +463,7 @@ mod tests {
     #[test]
     fn session_tools_are_read_only_served_only_when_declared_and_take_no_path() {
         let catalog = tools();
-        for name in DECLARED_ONLY {
+        for name in ["lithe_sessions_search", "lithe_sessions_read"] {
             let tool = catalog.iter().find(|tool| tool["name"] == name).unwrap();
             assert_eq!(tool["_meta"]["lithe/permission"], "read");
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
