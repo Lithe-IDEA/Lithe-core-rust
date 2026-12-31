@@ -1087,6 +1087,56 @@ fn markdown_stats_command_rejects_payload_without_source_and_honors_cancellation
 }
 
 #[test]
+fn markdown_toc_command_answers_the_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/editor/markdown-toc-v1.json"
+    ))
+    .expect("Markdown TOC fixture should decode");
+    for case in fixture["cases"].as_array().expect("fixture cases") {
+        let request = serde_json::json!({
+            "id": "markdown-toc-1",
+            "command": "markdown.toc",
+            "payload": case["request"]
+        });
+        let response: Value = serde_json::from_str(&execute_json(
+            &serde_json::to_string(&request).expect("TOC request should encode"),
+        ))
+        .expect("TOC response should be JSON");
+
+        assert_eq!(response["ok"], true, "{}: {response}", case["name"]);
+        assert_eq!(response["data"], case["expected"], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn markdown_toc_command_rejects_inconsistent_block_bounds() {
+    for (count, index) in [(2, 2), (4_194_305, 1)] {
+        let request = serde_json::json!({
+            "id": "markdown-toc-bounds",
+            "command": "markdown.toc",
+            "payload": {
+                "headings": [{"blockIndex": index, "level": 1, "text": "Guide"}],
+                "blockCount": count
+            }
+        });
+        let response: Value = serde_json::from_str(&execute_json(&request.to_string()))
+            .expect("TOC response should be JSON");
+        assert_eq!(response["error"]["code"], "invalid_request", "{response}");
+    }
+}
+
+#[test]
+fn markdown_toc_command_rejects_a_payload_without_headings() {
+    let response: Value = serde_json::from_str(&execute_json(
+        r#"{"id":"markdown-toc-2","command":"markdown.toc","payload":{}}"#,
+    ))
+    .expect("TOC response should be JSON");
+
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["error"]["code"], "invalid_request");
+}
+
+#[test]
 fn markdown_resolve_reference_command_answers_links_and_resources() {
     let resolve = |reference: &str, purpose: &str| -> Value {
         let request = serde_json::json!({

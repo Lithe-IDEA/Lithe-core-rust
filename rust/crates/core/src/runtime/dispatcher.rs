@@ -6,7 +6,7 @@
 use crate::project::{
     self, DocumentLifecycleRequest, FileReadRequest, FileWriteRequest, HtmlPreviewRequest,
     HtmlPreviewSiteRequest, MarkdownOutlineRequest, MarkdownReferenceRequest,
-    MarkdownRenderRequest, MarkdownStatsRequest,
+    MarkdownRenderRequest, MarkdownStatsRequest, MarkdownTocRequest,
 };
 use crate::protocol::{
     CoreCommand, CoreError, CoreRequest, CoreResponse, ErrorCode, GitCommand, LspCommand,
@@ -735,6 +735,21 @@ fn dispatch(
                     id,
                     serde_json::to_value(crate::project::outline(request))
                         .expect("Markdown outline response should encode"),
+                ),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
+        CoreCommand::MarkdownToc => {
+            let projection = serde_json::from_value::<MarkdownTocRequest>(parsed.payload)
+                .map_err(|error| {
+                    CoreError::new(ErrorCode::InvalidRequest, "Invalid Markdown TOC request")
+                        .with_details(error.to_string())
+                })
+                .and_then(crate::project::project_toc);
+            match projection {
+                Ok(toc) => CoreResponse::success(
+                    id,
+                    serde_json::to_value(toc).expect("Markdown TOC response should encode"),
                 ),
                 Err(error) => CoreResponse::failure(id, error),
             }
