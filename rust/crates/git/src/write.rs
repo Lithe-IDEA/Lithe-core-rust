@@ -81,6 +81,13 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             "Submodule publication checks require a push operation",
         ));
     }
+    if request.no_verify && !matches!(request.operation.as_str(), "commit" | "push" | "pushUpdate")
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Skipping Git hooks requires a commit or push operation",
+        ));
+    }
     if request.expected_update.is_some() && request.operation != "pullReviewed" {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
@@ -169,11 +176,21 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             let identity = commit_identity(request.author.as_deref(), request.sign_off)?;
             if !request.paths.is_empty() {
                 let paths = validate_paths(&request.paths)?;
-                return commit_selected_paths(&root, paths, message, request.amend, identity);
+                return commit_selected_paths(
+                    &root,
+                    paths,
+                    message,
+                    request.amend,
+                    identity,
+                    request.no_verify,
+                );
             }
             arguments = vec!["commit".into()];
             if request.amend {
                 arguments.push("--amend".into());
+            }
+            if request.no_verify {
+                arguments.push("--no-verify".into());
             }
             arguments.extend(identity);
             arguments.extend(["-m".into(), message]);
@@ -503,6 +520,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
                 request.expected_push.as_ref(),
                 request.check_submodules,
                 request.push_target,
+                request.no_verify,
             );
         }
         "pushUpdate" => return push_update(&root, &request),

@@ -120,6 +120,7 @@ pub(crate) fn push_destination_needs_confirmation(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push(
     root: &str,
     reference: Option<&str>,
@@ -128,6 +129,7 @@ pub(crate) fn push(
     expected_push: Option<&GitPushExpectationRequest>,
     check_submodules: bool,
     push_target: Option<PushTargetChoiceRequest>,
+    no_verify: bool,
 ) -> Result<GitCommandResponse, CoreError> {
     let tag_scope = push_tags.unwrap_or("none");
     let tag_argument = match tag_scope {
@@ -172,6 +174,9 @@ pub(crate) fn push(
     // `--porcelain` adds a machine-readable status line per ref, which is how a
     // refused branch is told apart from every other failure (push_rejection.rs).
     let mut arguments = vec!["push".to_string(), "--porcelain".to_string()];
+    if no_verify {
+        arguments.push("--no-verify".into());
+    }
     if check_submodules {
         arguments.push("--recurse-submodules=check".into());
     }
@@ -449,6 +454,7 @@ pub(crate) fn push_update(
         None,
         request.check_submodules,
         request.push_target,
+        request.no_verify,
     )?;
     if pushed.exit_code == 0 {
         pushed.push_update = Some(GitPushUpdateResponse {
