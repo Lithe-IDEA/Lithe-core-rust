@@ -148,27 +148,41 @@ pub fn list_hooks(request: GitHooksRequest) -> Result<GitHooksResponse, CoreErro
             .with_details(error.to_string())
     })?;
     let mut hooks = Vec::new();
+    let platform = super::repository::git_path_platform();
     if directory_exists {
         let entries = fs::read_dir(&resolved.directory).map_err(|error| {
             CoreError::new(ErrorCode::Unknown, "Could not list Git hooks directory")
                 .with_details(error.to_string())
         })?;
         for entry in entries {
-            let Ok(entry) = entry else {
-                continue;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) if fs::is_transport_failure(&error) => {
+                    return Err(CoreError::new(
+                        ErrorCode::Unknown,
+                        "Could not list Git hooks directory",
+                    )
+                    .with_details(error.to_string()));
+                }
+                Err(_) => continue,
             };
             let file_name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
             let metadata = match fs::metadata(&path) {
                 Ok(metadata) => metadata,
+                Err(error) if fs::is_transport_failure(&error) => {
+                    return Err(
+                        CoreError::new(ErrorCode::Unknown, "Could not inspect Git hook")
+                            .with_details(error.to_string()),
+                    );
+                }
                 Err(_) => continue,
             };
             if !metadata.is_file() {
                 continue;
             }
             let mode = (metadata.mode() != 0).then_some(metadata.mode());
-            let Some(classified) = classify_hook_entry(&file_name, mode, Platform::HOST, editable)
-            else {
+            let Some(classified) = classify_hook_entry(&file_name, mode, platform, editable) else {
                 continue;
             };
             hooks.push(GitHookEntry {
