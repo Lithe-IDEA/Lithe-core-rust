@@ -772,3 +772,65 @@ fn git_write_rejects_invalid_branch_protection_rules_before_running_git() {
     );
     assert_invalid_pattern(&invalid_missing_root);
 }
+
+#[test]
+fn branch_protection_settings_preserve_absence_and_empty_overrides() {
+    let defaults = call(
+        "git.branchProtectionCheck",
+        json!({"branches": ["main", "master"]}),
+    );
+    assert_eq!(defaults["ok"], true, "{defaults}");
+    let rules = defaults["data"]["effectiveRules"].as_array().unwrap();
+    assert_eq!(rules.len(), 2);
+    for branch in defaults["data"]["evaluations"].as_array().unwrap() {
+        assert_eq!(branch["blockForcePush"], true);
+        assert_eq!(branch["blockDelete"], true);
+        assert_eq!(branch["blockDirectPush"], false);
+    }
+    for payload in [
+        json!({"rules": []}),
+        json!({"repositoryRules": []}),
+        json!({"rules": rules, "repositoryRules": []}),
+    ] {
+        let empty = call("git.branchProtectionCheck", payload);
+        assert_eq!(empty["data"]["effectiveRules"], json!([]), "{empty}");
+    }
+    let custom = call(
+        "git.branchProtectionCheck",
+        json!({
+            "rules": rules, "repositoryRules": [{"pattern": "stable", "blockDelete": true}],
+            "branches": ["main", "stable"]
+        }),
+    );
+    assert_eq!(custom["data"]["evaluations"][0]["blockDelete"], false);
+    assert_eq!(custom["data"]["evaluations"][1]["blockDelete"], true);
+}
+
+#[test]
+fn branch_protection_draft_reports_structured_input_issues_without_mutating_rules() {
+    for (pattern, issue) in [
+        ("", "empty"),
+        ("a b", "whitespace"),
+        ("bad//name", "slashes"),
+        ("release/..", "slashes"),
+        (&"长".repeat(257), "tooLong"),
+    ] {
+        let preview = call(
+            "git.branchProtectionCheck",
+            json!({"rules": [], "candidatePattern": pattern}),
+        );
+        assert_eq!(preview["data"]["inputIssue"], issue, "{preview}");
+        assert_eq!(preview["data"]["effectiveRules"], json!([]));
+    }
+    let rules: Vec<_> = (0..256)
+        .map(|i| json!({"pattern": format!("topic/{i}")}))
+        .collect();
+    for (pattern, issue) in [("extra", json!("tooMany")), ("topic/15", Value::Null)] {
+        let preview = call(
+            "git.branchProtectionCheck",
+            json!({"rules": rules, "candidatePattern": pattern}),
+        );
+        assert_eq!(preview["ok"], true);
+        assert_eq!(preview["data"]["inputIssue"], issue);
+    }
+}

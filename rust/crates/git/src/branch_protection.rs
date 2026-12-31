@@ -107,8 +107,15 @@ pub struct BranchProtectionViolation {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BranchProtectionCheckRequest {
-    /// Rules to validate and evaluate.
+    /// Explicit global rules. An absent list requests the built-in local safeguards.
+    #[serde(default = "default_rules")]
     pub rules: Vec<BranchProtectionRule>,
+    /// Repository override, including an explicit empty list.
+    #[serde(default)]
+    pub repository_rules: Option<Vec<BranchProtectionRule>>,
+    /// Optional editor input to check before inserting or replacing a rule.
+    #[serde(default)]
+    pub candidate_pattern: Option<String>,
     /// Candidate branch names to evaluate in order.
     #[serde(default)]
     pub branches: Vec<String>,
@@ -118,8 +125,43 @@ pub struct BranchProtectionCheckRequest {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchProtectionCheckResponse {
+    /// Rules chosen for both the preview and subsequent protected writes.
+    pub effective_rules: Vec<BranchProtectionRule>,
+    /// Stable validation key for a draft pattern, omitted on success.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_issue: Option<PatternIssue>,
     /// One evaluation per input branch in order, including unmatched branches.
     pub evaluations: Vec<BranchProtectionEvaluation>,
+}
+
+/// Default IDE protection for new settings. Ordinary pushes remain available.
+fn default_rules() -> Vec<BranchProtectionRule> {
+    ["main", "master"]
+        .into_iter()
+        .map(|pattern| BranchProtectionRule {
+            pattern: pattern.into(),
+            block_force_push: true,
+            block_delete: true,
+            block_direct_push: false,
+            source: BranchProtectionSource::Local,
+        })
+        .collect()
+}
+
+/// A validation failure the host can localize without parsing diagnostics.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PatternIssue {
+    /// A rule needs a nonempty pattern.
+    Empty,
+    /// The pattern exceeds the Unicode scalar limit.
+    TooLong,
+    /// A pattern cannot contain whitespace or controls.
+    Whitespace,
+    /// The separators would form an invalid branch reference.
+    Slashes,
+    /// Inserting a distinct pattern would exceed the rule count limit.
+    TooMany,
 }
 
 /// Normalizes a branch reference or name to its short branch name.
@@ -143,42 +185,50 @@ pub fn validate_rules(rules: &[BranchProtectionRule]) -> Result<(), CoreError> {
 
 /// Validates one branch protection pattern.
 pub fn validate_pattern(pattern: &str) -> Result<(), CoreError> {
+    let Some(issue) = pattern_issue(pattern) else {
+        return Ok(());
+    };
+    let message = match issue {
+        PatternIssue::Empty => "Branch protection pattern must not be empty".to_owned(),
+        PatternIssue::TooLong => format!(
+            "Branch protection pattern exceeds {MAX_BRANCH_PROTECTION_PATTERN_CHARS} characters"
+        ),
+        PatternIssue::Whitespace => {
+            "Branch protection pattern must not contain whitespace or control characters".to_owned()
+        }
+        PatternIssue::Slashes if pattern.starts_with('/') || pattern.ends_with('/') => {
+            "Branch protection pattern must not start or end with '/'".to_owned()
+        }
+        PatternIssue::Slashes => {
+            "Branch protection pattern must not contain '..' or '//'".to_owned()
+        }
+        PatternIssue::TooMany => {
+            format!("Too many branch protection rules (maximum {MAX_BRANCH_PROTECTION_RULES})")
+        }
+    };
+    Err(CoreError::new(ErrorCode::InvalidRequest, message))
+}
+
+fn pattern_issue(pattern: &str) -> Option<PatternIssue> {
     if pattern.is_empty() {
-        return Err(CoreError::new(
-            ErrorCode::InvalidRequest,
-            "Branch protection pattern must not be empty",
-        ));
-    }
-    if pattern.chars().count() > MAX_BRANCH_PROTECTION_PATTERN_CHARS {
-        return Err(CoreError::new(
-            ErrorCode::InvalidRequest,
-            format!(
-                "Branch protection pattern exceeds {MAX_BRANCH_PROTECTION_PATTERN_CHARS} characters"
-            ),
-        ));
-    }
-    if pattern
+        Some(PatternIssue::Empty)
+    } else if pattern
         .chars()
-        .any(|c| c.is_whitespace() || c.is_ascii_control())
+        .nth(MAX_BRANCH_PROTECTION_PATTERN_CHARS)
+        .is_some()
     {
-        return Err(CoreError::new(
-            ErrorCode::InvalidRequest,
-            "Branch protection pattern must not contain whitespace or control characters",
-        ));
+        Some(PatternIssue::TooLong)
+    } else if pattern.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        Some(PatternIssue::Whitespace)
+    } else if pattern.starts_with('/')
+        || pattern.ends_with('/')
+        || pattern.contains("..")
+        || pattern.contains("//")
+    {
+        Some(PatternIssue::Slashes)
+    } else {
+        None
     }
-    if pattern.starts_with('/') || pattern.ends_with('/') {
-        return Err(CoreError::new(
-            ErrorCode::InvalidRequest,
-            "Branch protection pattern must not start or end with '/'",
-        ));
-    }
-    if pattern.contains("..") || pattern.contains("//") {
-        return Err(CoreError::new(
-            ErrorCode::InvalidRequest,
-            "Branch protection pattern must not contain '..' or '//'",
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -404,13 +454,21 @@ pub fn branch_protection_check_command(payload: Value) -> Result<Value, CoreErro
             )
             .with_details(error.to_string())
         })?;
-    validate_rules(&request.rules)?;
+    let effective_rules = request.repository_rules.unwrap_or(request.rules);
+    validate_rules(&effective_rules)?;
+    let input_issue = request.candidate_pattern.as_deref().and_then(|pattern| {
+        pattern_issue(pattern).or_else(|| {
+            (effective_rules.len() >= MAX_BRANCH_PROTECTION_RULES
+                && !effective_rules.iter().any(|r| r.pattern == pattern))
+            .then_some(PatternIssue::TooMany)
+        })
+    });
 
     let evaluations = request
         .branches
         .iter()
         .map(|branch| {
-            evaluate_validated(branch, &request.rules).unwrap_or_else(|| {
+            evaluate_validated(branch, &effective_rules).unwrap_or_else(|| {
                 BranchProtectionEvaluation {
                     branch: normalize_branch_name(branch).to_string(),
                     block_force_push: false,
@@ -422,7 +480,12 @@ pub fn branch_protection_check_command(payload: Value) -> Result<Value, CoreErro
         })
         .collect();
 
-    serde_json::to_value(BranchProtectionCheckResponse { evaluations }).map_err(|error| {
+    serde_json::to_value(BranchProtectionCheckResponse {
+        effective_rules,
+        input_issue,
+        evaluations,
+    })
+    .map_err(|error| {
         CoreError::new(
             ErrorCode::ParseFailed,
             "Could not encode branch protection evaluation",

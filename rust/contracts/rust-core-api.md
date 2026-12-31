@@ -2260,9 +2260,20 @@ an upstream. If the push fails, the local branch is intentionally retained so
 the user can fix credentials or connectivity and retry without losing commits.
 
 `git.branchProtectionCheck` is pure: it never starts Git or accesses the
-filesystem. It accepts `{ rules, branches? }` (rejecting unknown fields),
-validates `rules` under the limits above, and returns
-`{ evaluations: [{ branch, blockForcePush, blockDelete, blockDirectPush, matchedRules }] }`
+filesystem. It accepts `{ rules?, repositoryRules?, branches?, candidatePattern? }`
+and rejects unknown fields. A repository list replaces the global list. An
+explicit empty list at either level disables protection for that scope. If
+neither is supplied, Core protects `main` and `master` against force pushes
+and deletion while allowing ordinary pushes. These are local IDE safeguards.
+They do not change remote policy or terminal commands. The host passes the
+returned `effectiveRules` to the corresponding preview or write. Existing
+writes without protection fields keep their original behavior.
+
+Core validates the chosen list and returns `invalid_request` for invalid
+stored rules. A draft `candidatePattern` never changes the list. If invalid,
+`inputIssue` is one of `empty`, `tooLong`, `whitespace`, `slashes` or
+`tooMany`. An existing pattern can still be edited at the limit. The result is
+`{ effectiveRules, inputIssue?, evaluations: [{ branch, blockForcePush, blockDelete, blockDirectPush, matchedRules }] }`
 with one entry per input branch in order (unmatched branches carry all-false
 flags and an empty `matchedRules` list).
 
