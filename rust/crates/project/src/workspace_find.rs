@@ -3,13 +3,13 @@
 //! Only the best page plus a sentinel is retained. Traversal and text reads use
 //! held no-follow handles; a continuation binds the query and visibility generation.
 
-use crate::files::{
-    file_mask_allows, parse_file_mask, searchable_bytes_text, Matcher, VisibilityRules,
-};
+use crate::files::VisibilityRules;
 use crate::workspace_read::{check, decode, failure, invalid, root, validate_path};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use lithe_core_rules::visibility::{file_mask_allows, parse_file_mask};
 use lithe_platform::scoped_read::{Directory, Kind};
 use lithe_protocol::CoreError;
+use lithe_text::search::{searchable_bytes_text, Matcher};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

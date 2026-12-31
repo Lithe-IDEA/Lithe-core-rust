@@ -448,9 +448,10 @@ impl Backend {
 
     /// Answers `lithe/build/prepareRun` with a portable launch plan:
     /// `{ executable: { kind, value }, arguments, workingDirectory,
-    /// environment }`. Named editor fields arrive in
-    /// `params["launchOptions"]["environment"]`. Forward the values in
-    /// the application environment without including them in logs.
+    /// environment, placement? }`. Use [`crate::ProcessPlacement`] for the
+    /// optional placement value.
+    /// Named editor fields arrive in `params["launchOptions"]["environment"]`.
+    /// Forward these values without including them in logs.
     pub fn build_prepare_run<F>(&mut self, handler: F) -> &mut Self
     where
         F: Fn(Value, &BuildContext) -> Result<Value, FunctionError> + Send + Sync + 'static,

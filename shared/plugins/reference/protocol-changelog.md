@@ -24,6 +24,16 @@
 
 - API-13（[#329](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/329)，[@Mucheen](https://github.com/Mucheen)）同版增加 [原生参与者选择](../contract/v1/README.md#native-agent-picker)（`agentPicker`、`agentPair`、`agentTarget`、`agentDraft.recipient`、`agentPreview`、按钮填满宽度及分组样式）。新增可选 [agentRelay](../contract/v1/README.md#bounded-agent-relays) 提案和 `agentRelayStart`、`agentRelayReply`、`agentRelayStop` 视图事件。需 `agentRelays`、读取文档权限和原生单次授权。工具窗口收到 `agentWorkspaceRelays` 后还可显式选择 `scope: "workspace"`，与文档和版本互斥，授权后不得切换。新增校验与四语 SDK 支持，无新增宿主方法。工具窗口可在宿主声明 `agentDrafts` 时提供普通文本草稿按钮。用户在原生 Agent 界面自行发送，明确选择分享后才向来源视图交付 `agentReply`。专用于原生视图的后端可在最后一份视图关闭时通过 `releaseBackend` 允许宿主释放空闲进程。不增加宿主 RPC 方法，不改变 API-45 的授权。
 
+- [桌面端 #2231](https://github.com/1lck/Lithe-IDEA/issues/2231)（API-30、API-40）：工作区进程可声明 `placement: "workspace" | "ui"`，默认在工作区所在主机运行。启动模板的 `${os}`、`${arch}` 和 `${pluginDir}` 随进程执行位置解析。四个 SDK 提供运行位置的值或类型。远端调试复用工作区会话传输 stdio 或转发 TCP，保留既有 attach 的 `connection` 绑定。沿用现有宿主方法和协议版本。
+
+- [桌面端 #2231](https://github.com/1lck/Lithe-IDEA/issues/2231)（API-19、API-40）：**`sourceSettings` 2** 为工具原生设置新增 `settingActions[].sourceEditor.remoteHelper`，运行事先审核的远端包程序。原配置和实际替换内容保留在远端，支持工作区、用户目录和只读主机路径。宿主显示写入目标并请求确认，保存后验证回读。沿用版本 0 的快照和收据格式，没有新增插件后端宿主方法或通知。
+
+- [桌面端 #2231](https://github.com/1lck/Lithe-IDEA/issues/2231)：远端进程的包资源可声明目录，Core 按验证后的文件清单展开。清单新增可选 `localOnlyPaths`，用于排除混合目录中的本机资源。远端构建模型命令的包内参数必须使用固定的包内路径。没有新增宿主方法或协议版本。
+
+- [桌面端 #2231](https://github.com/1lck/Lithe-IDEA/issues/2231)（API-07、API-08、API-25）：接入远程 `workspace/watch`、`findFiles` 和 `findText`，监听重连后请求重扫，搜索游标绑定连接与查询。后端语言服务器解析函数能返回在远端已安装的工具 ID。沿用现有方法与协议版本。
+
+- [桌面端 #2231](https://github.com/1lck/Lithe-IDEA/issues/2231)（API-01、API-37）：`getCapabilities` 增加可选的服务级 `options.authorities` 和方法级 `options.methodAuthorities`，供后端判断已经授权的方法适用于本地还是远程工作区。方法级声明优先。没有增加协议版本。
+
 - API-29 的[独立应用程序](../contract/v1/README.md#workspace-applications)允许有后端的插件直接声明顶层 `runConfigurationTypes`，在没有构建实例时提供入口选择和启动参数。`runConfigurationTypes` 仍为 0，旧宿主会拒绝带有这个顶层字段的包。项目文档仅存类型键和编辑值。
 
 - API-23 的 [`run/start`](../contract/v1/README.md#run-and-debug-sessions) 可选 `rerun.alternateData`。插件可为同一目标同时提供运行和调试参数。旧宿主会拒绝这个字段，省略时沿用原来的单模式重跑。版本仍为 0。

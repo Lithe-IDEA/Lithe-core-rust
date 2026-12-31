@@ -32,6 +32,9 @@ fn launch(
     let streams = SystemProcessLauncher
         .launch(LspProcessSpec {
             executable,
+            remote_commands: Vec::new(),
+            remote_executable: None,
+            remote_path_prepend: Vec::new(),
             arguments: arguments
                 .iter()
                 .map(|argument| argument.to_string())
@@ -65,6 +68,9 @@ fn closing_server_output_drains_unread_bytes_after_the_root_exits() {
     let directory = TempDir::new("lithe lsp queued pipes");
     let streams = SystemProcessLauncher
         .launch(LspProcessSpec {
+            remote_commands: Vec::new(),
+            remote_executable: None,
+            remote_path_prepend: Vec::new(),
             executable: PathBuf::from(FIXTURE),
             arguments: vec![Mode::Burst.name().into(), "31".into(), "13".into()],
             working_directory: directory.path().to_path_buf(),

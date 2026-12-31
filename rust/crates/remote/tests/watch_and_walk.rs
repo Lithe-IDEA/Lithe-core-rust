@@ -130,6 +130,9 @@ fn removing_the_watched_root_ends_the_watch() {
     std::fs::create_dir(&root).unwrap();
     let (session, _events) = connect();
     let watch = session.watch(root.to_str().unwrap(), &[]).unwrap();
+    // A client can still have the old directory open. The notification
+    // must arrive without waiting for that descriptor to be released.
+    let opened = std::fs::File::open(&root).unwrap();
     std::fs::remove_dir(&root).unwrap();
 
     let deadline = Instant::now() + STEP_TIMEOUT;
@@ -143,6 +146,7 @@ fn removing_the_watched_root_ends_the_watch() {
             other => panic!("expected the root removal: {other:?}"),
         }
     }
+    drop(opened);
     assert!(session.state().unwrap().watches.is_empty());
     drop(watch);
     session.shutdown(STEP_TIMEOUT);

@@ -75,7 +75,7 @@ pub use backend::{
     Backend, BackendHandle, Caller, Cancellation, Context, Initialize, KeymapImportRequest,
     KeymapSourceFile,
 };
-pub use build::BuildContext;
+pub use build::{BuildContext, ProcessPlacement};
 pub use channels::{ChannelClosed, ChannelPeer, Channels, PluginChannel};
 pub use diagnostics::Diagnostics;
 pub use error::{

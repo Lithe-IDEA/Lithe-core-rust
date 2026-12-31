@@ -10,6 +10,7 @@ use crate::project::{
 };
 use crate::protocol::{
     CoreCommand, CoreError, CoreRequest, CoreResponse, ErrorCode, GitCommand, LspCommand,
+    WorkspaceCommand,
 };
 use lithe_github::{NormalizeResponseRequest, ParseRemoteRequest, RequestPlanRequest};
 /// The manifest type every domain command validates plugin manifests with.
@@ -224,7 +225,13 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Di
         return DispatchResponse::failure(id, error);
     }
 
-    let preserve_committed_outcome = preserves_committed_outcome(&command);
+    // Publishing settings can change the file before cancellation arrives.
+    // Return the publication receipt so the caller can advance its baseline.
+    let preserve_committed_outcome = preserves_committed_outcome(&command)
+        || (matches!(
+            command,
+            CoreCommand::Workspace(WorkspaceCommand::NativeSettings)
+        ) && parsed.payload["kind"] == "publish");
     match dispatch(command, parsed, document) {
         DispatchResponse::Standard(response) => DispatchResponse::Standard(
             reconcile_post_dispatch_cancellation(preserve_committed_outcome, id, response),
@@ -244,6 +251,7 @@ fn preserves_committed_outcome(command: &CoreCommand) -> bool {
     matches!(
         command,
         CoreCommand::Git(GitCommand::WorkspaceCommitStep)
+            | CoreCommand::Workspace(WorkspaceCommand::PublishPluginSettings)
             | CoreCommand::Lsp(
                 LspCommand::DestroyServer
                     | LspCommand::StopServer
@@ -322,11 +330,7 @@ fn dispatch(
             lithe_plugin_output_links::decode_resolution,
         ),
         CoreCommand::Build(command) => build::dispatch(command, id, parsed.payload),
-        CoreCommand::VcsDetectRoots => plugin_response(
-            id,
-            parsed.payload,
-            crate::vcs::vcs_detect_roots_command::<Manifest>,
-        ),
+        CoreCommand::VcsDetectRoots => plugin_response(id, parsed.payload, vcs_detect_roots),
         CoreCommand::VcsOwnerOf => {
             plugin_response(id, parsed.payload, crate::vcs::vcs_owner_of_command)
         }
@@ -932,12 +936,17 @@ fn dispatch(
 fn has_remote_workspace_adapter(command: &str) -> bool {
     command.starts_with("git.")
         || command.starts_with("build.")
-        || command.starts_with("runConfig.")
         || matches!(
             command,
             "workspace.repositories"
                 | "workspace.snapshot"
+                | "vcs.detectRoots"
                 | "workspace.listDirectories"
+                | "workspace.pluginFile"
+                | "workspace.readConfiguration"
+                | "workspace.readPluginSettings"
+                | "workspace.publishPluginSettings"
+                | "workspace.nativeSettings"
                 | "workspace.search"
                 | "workspace.searchEverywhere"
                 | "file.read"
@@ -947,6 +956,33 @@ fn has_remote_workspace_adapter(command: &str) -> bool {
                 | "workspace.searchIndex.invalidate"
                 | "workspace.replacePreview"
                 | "lsp.startServer"
+                | "debug.createSession"
+                | "debug.adapters.executablePlan"
+                | "debug.adapters.startArguments"
+                | "run.decodeStart"
+                | "runConfig.argumentText"
+                | "runConfig.beforeLaunch"
+                | "runConfig.beforeLaunchField"
+                | "runConfig.checkBeforeLaunchTask"
+                | "runConfig.configurationTypes"
+                | "runConfig.createLaunchPlan"
+                | "runConfig.decideTitleAction"
+                | "runConfig.editorForm"
+                | "runConfig.generate"
+                | "runConfig.inspect"
+                | "runConfig.projectToolchain"
+                | "runConfig.providerLaunchInputs"
+                | "runConfig.arrange"
+                | "runConfig.copyConfiguration"
+                | "runConfig.createUserConfiguration"
+                | "runConfig.deleteConfiguration"
+                | "runConfig.saveConfiguration"
+                | "runConfig.saveEditorChanges"
+                | "runConfig.updateOptions"
+                | "runConfig.updateToolPreferences"
+                | "runConfig.resolve"
+                | "runConfig.selectContextConfiguration"
+                | "toolchains.resolveRemote"
         )
 }
 
@@ -1011,6 +1047,29 @@ fn dispatch_markdown_stats(
             Ok(scanner.finish())
         }
     }
+}
+
+fn vcs_detect_roots(payload: serde_json::Value) -> Result<serde_json::Value, CoreError> {
+    use lithe_remote::protocol::methods;
+    use lithe_vcs::{RootScanRequest, RootScanResult};
+
+    let Some(host) = lithe_workspace::current() else {
+        return lithe_vcs::vcs_detect_roots_command::<Manifest>(payload);
+    };
+    lithe_vcs::vcs_detect_roots_using::<Manifest>(payload, |mut scan: RootScanRequest| {
+        scan.workspace = host.remote_root().into();
+        let mut result: RootScanResult = host.request(methods::FS_VCS_ROOTS, json!(scan))?;
+        result.project_paths(|id, path, enclosing| {
+            // In-tree IDs remain relative to the path the user opened, even
+            // when the host resolved that path through a symlink.
+            if enclosing {
+                host.project_host_path(path)
+            } else {
+                host.local_workspace_path(id)
+            }
+        });
+        Ok(result)
+    })
 }
 
 #[cfg(test)]
@@ -1208,6 +1267,7 @@ mod tests {
 
         for command in [
             CoreCommand::Git(GitCommand::WorkspaceCommitStep),
+            CoreCommand::Workspace(crate::protocol::WorkspaceCommand::PublishPluginSettings),
             CoreCommand::Lsp(LspCommand::DestroyServer),
             CoreCommand::Lsp(LspCommand::StopServer),
             CoreCommand::Lsp(LspCommand::FunctionRequest),

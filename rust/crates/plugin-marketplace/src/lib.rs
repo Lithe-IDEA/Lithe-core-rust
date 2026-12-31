@@ -13,7 +13,9 @@ mod dependencies;
 
 pub use delta::{apply_delta_command, select_delta_command};
 
-use lithe_plugin_manifest::{validate_manifest_value, SUPPORTED_PLUGIN_API_VERSIONS};
+use lithe_plugin_manifest::{
+    validate_manifest_value, validated_manifest_json, SUPPORTED_PLUGIN_API_VERSIONS,
+};
 use lithe_plugin_model::capabilities::{self, HostCapabilities, Requires};
 use lithe_plugin_model::{
     decode_payload, is_language_tag, is_official_namespace, is_plugin_id, is_semantic_version,
@@ -24,6 +26,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
+
+mod remote_variant;
+
+pub use remote_variant::{
+    plan_remote_deployment_command, select_remote_variant_command, verify_remote_variant_command,
+};
 
 /// Marketplace index schema version understood by this Core build.
 pub const MARKETPLACE_INDEX_SCHEMA_VERSION: u64 = 0;
@@ -150,6 +158,34 @@ fn validate_index(
     platform: &str,
     host_capabilities: Option<&HostCapabilities>,
 ) -> Validation<Value> {
+    validate_index_for_release(
+        index,
+        unreviewed,
+        dependencies,
+        source,
+        platform,
+        host_capabilities,
+        None,
+    )
+}
+
+/// Restricts archive selection to a release carrying the previously approved
+/// desktop archive. The regular marketplace list remains newest-compatible.
+struct ApprovedRelease<'a> {
+    version: &'a str,
+    platform: &'a str,
+    sha256: &'a str,
+}
+
+fn validate_index_for_release(
+    index: Value,
+    unreviewed: Option<Value>,
+    dependencies: Option<Value>,
+    source: SourceKind,
+    platform: &str,
+    host_capabilities: Option<&HostCapabilities>,
+    approved_release: Option<&ApprovedRelease<'_>>,
+) -> Validation<Value> {
     if !is_platform(platform) {
         return Err(PluginRejection::at(
             "plugin.index.invalid",
@@ -176,6 +212,7 @@ fn validate_index(
                 source,
                 platform,
                 host_capabilities,
+                approved_release,
                 field,
             )
         },
@@ -193,6 +230,7 @@ fn validate_index(
                     SourceKind::ThirdParty,
                     platform,
                     host_capabilities,
+                    None,
                     field,
                 )
             },
@@ -306,6 +344,7 @@ fn validate_entry(
     source: SourceKind,
     platform: &str,
     host_capabilities: Option<&HostCapabilities>,
+    approved_release: Option<&ApprovedRelease<'_>>,
     field: &str,
 ) -> Validation<Value> {
     if !is_plugin_id(&entry.id) {
@@ -470,7 +509,7 @@ fn validate_entry(
     versions.sort_by_key(|listed| std::cmp::Reverse(listed.number));
 
     let latest = &versions[0];
-    let availability = availability(&versions, platform, host_capabilities);
+    let availability = availability(&versions, platform, host_capabilities, approved_release);
     let release_tag_prefix = release_tag_prefix(&versions, &repository);
     Ok(json!({
         "id": entry.id,
@@ -573,10 +612,23 @@ fn availability(
     versions: &[ListedVersion<'_>],
     platform: &str,
     host_capabilities: Option<&HostCapabilities>,
+    approved_release: Option<&ApprovedRelease<'_>>,
 ) -> Value {
     let mut platform_listed = false;
     for listed in versions {
         let version = listed.version;
+        if approved_release.is_some_and(|approved| {
+            version.version != approved.version
+                || !version.downloads.iter().any(|download| {
+                    download.sha256 == approved.sha256
+                        && download
+                            .platforms
+                            .iter()
+                            .any(|value| value == approved.platform)
+                })
+        }) {
+            continue;
+        }
         if !listed.platforms.contains(platform) {
             continue;
         }
