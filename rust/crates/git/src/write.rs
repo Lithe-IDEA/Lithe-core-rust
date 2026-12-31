@@ -117,6 +117,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
     } else {
         BTreeSet::new()
     };
+    branch_protection::validate_rules(&request.branch_protection_rules)?;
     let root = validate_root(&request.root)?;
     // Each writer waits only for writers of the same repository state. Clone
     // has no existing repository whose state it could race.

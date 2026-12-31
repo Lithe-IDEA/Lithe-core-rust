@@ -680,3 +680,95 @@ fn git_write_blocks_all_five_protected_paths_without_mutating_repository() {
     );
     assert!(require_git(&local, &["branch", "--list", "protected/topic"]).is_empty());
 }
+
+#[test]
+fn git_write_rejects_invalid_branch_protection_rules_before_running_git() {
+    let temp = Cleanup(temporary_root("branch-protection-write-invalid"));
+    let (local, _remote) = init_repo_with_remote(&temp.0, "bp-write-invalid");
+    let assert_invalid_pattern = |response: &Value| {
+        assert_eq!(response["ok"], false, "{response}");
+        assert_eq!(response["error"]["code"], "invalid_request", "{response}");
+        let message = response["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            message.contains("Branch protection pattern"),
+            "expected branch protection validation error before Git execution, got: {response}"
+        );
+    };
+
+    // Current-branch deleteBranch must reject invalid rules before resolving refs or current branch.
+    let invalid_delete = call(
+        "git.write",
+        json!({
+            "root": local,
+            "operation": "deleteBranch",
+            "gitReference": {
+                "fullName": "refs/heads/main",
+                "shortName": "main",
+                "kind": "local"
+            },
+            "branchProtectionRules": [
+                { "pattern": "../escape", "blockDelete": true }
+            ]
+        }),
+    );
+    assert_invalid_pattern(&invalid_delete);
+
+    // Nonexistent remote ref deleteRemoteBranch must fail on invalid rules before running Git.
+    let invalid_remote_delete = call(
+        "git.write",
+        json!({
+            "root": local,
+            "operation": "deleteRemoteBranch",
+            "gitReference": {
+                "fullName": "refs/remotes/origin/missing",
+                "shortName": "origin/missing",
+                "kind": "remote"
+            },
+            "branchProtectionRules": [
+                { "pattern": "/leading", "blockDelete": true }
+            ]
+        }),
+    );
+    assert_invalid_pattern(&invalid_remote_delete);
+
+    // Detached HEAD push and invalid publishBranch name must fail on invalid rules before running Git.
+    require_git(&local, &["checkout", "-q", "--detach", "HEAD"]);
+    let invalid_push = call(
+        "git.write",
+        json!({
+            "root": local,
+            "operation": "push",
+            "branchProtectionRules": [
+                { "pattern": "bad pattern", "blockDirectPush": true }
+            ]
+        }),
+    );
+    assert_invalid_pattern(&invalid_push);
+
+    let invalid_publish = call(
+        "git.write",
+        json!({
+            "root": local,
+            "operation": "publishBranch",
+            "name": "not..valid",
+            "branchProtectionRules": [
+                { "pattern": "release//1", "blockDirectPush": true }
+            ]
+        }),
+    );
+    assert_invalid_pattern(&invalid_publish);
+
+    // Even a missing root directory fails on invalid rules before root validation or spawning Git.
+    let missing_root = temp.0.join("does-not-exist");
+    let invalid_missing_root = call(
+        "git.write",
+        json!({
+            "root": missing_root,
+            "operation": "pushUpdate",
+            "branchProtectionRules": [
+                { "pattern": "", "blockDirectPush": true }
+            ]
+        }),
+    );
+    assert_invalid_pattern(&invalid_missing_root);
+}
