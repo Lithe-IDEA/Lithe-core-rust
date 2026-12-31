@@ -360,13 +360,14 @@ fn git_write_blocks_all_five_protected_paths_without_mutating_repository() {
         ahead
     );
 
-    // Direct-push rule blocks normal push without touching remote.
+    // Skipping Git hooks must still enforce direct-push protection before touching the remote.
     let ahead2 = commit_file(&local, "two.txt", "two\n", "second commit");
     let blocked_direct = call(
         "git.write",
         json!({
             "root": local,
             "operation": "push",
+            "noVerify": true,
             "branchProtectionRules": [
                 { "pattern": "main", "blockDirectPush": true }
             ]

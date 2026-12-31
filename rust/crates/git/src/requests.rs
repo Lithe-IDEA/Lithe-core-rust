@@ -382,6 +382,9 @@ pub struct GitWriteRequest {
     /// `commit`: append a `Signed-off-by` trailer for the committer.
     #[serde(default)]
     pub sign_off: bool,
+    /// `commit`, `push`, and `pushUpdate`: skip Git hooks with `--no-verify`.
+    #[serde(default)]
+    pub no_verify: bool,
     /// Reviewed HEAD/index required by a planned workspace commit.
     #[serde(default)]
     pub expected_commit_state: Option<GitCommitState>,

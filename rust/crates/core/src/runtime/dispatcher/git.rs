@@ -8,13 +8,13 @@ use lithe_git::{
     GitCheckoutPreflightRequest, GitCommandRequest, GitCommitFilesRequest, GitCommitRequest,
     GitComparisonRequest, GitConflictMarkerRequest, GitDiffRequest, GitHistoryCursorCloseRequest,
     GitHistoryLocateRequest, GitHistoryPageRequest, GitHistoryRequest,
-    GitHistoryRewritePreviewRequest, GitIntegrationPreflightRequest, GitLineHistoryRequest,
-    GitOperationStateRequest, GitPullPreflightRequest, GitPullRequestContextRequest,
-    GitPushPreviewRequest, GitRebaseControlRequest, GitRebasePreviewRequest,
-    GitRebaseSessionRequest, GitRebaseStartRequest, GitReferencesRequest, GitRepositoryRootRequest,
-    GitStashesRequest, GitStatusRequest, GitUntrackedDirectoryRequest, GitWatchContextRequest,
-    GitWorktreesRequest, GitWriteRequest, PatchApplyRequest, PatchExportRequest,
-    PatchPreviewRequest,
+    GitHistoryRewritePreviewRequest, GitHooksRequest, GitIntegrationPreflightRequest,
+    GitLineHistoryRequest, GitOperationStateRequest, GitPullPreflightRequest,
+    GitPullRequestContextRequest, GitPushPreviewRequest, GitRebaseControlRequest,
+    GitRebasePreviewRequest, GitRebaseSessionRequest, GitRebaseStartRequest, GitReferencesRequest,
+    GitRepositoryRootRequest, GitSetHookEnabledRequest, GitStashesRequest, GitStatusRequest,
+    GitUntrackedDirectoryRequest, GitWatchContextRequest, GitWorktreesRequest, GitWriteRequest,
+    PatchApplyRequest, PatchExportRequest, PatchPreviewRequest,
 };
 use serde_json::{json, Value};
 
@@ -296,6 +296,34 @@ pub(super) fn dispatch(
             Ok(data) => CoreResponse::success(id, data),
             Err(error) => CoreResponse::failure(id, error),
         },
+        GitCommand::Hooks => match serde_json::from_value::<GitHooksRequest>(payload)
+            .map_err(|error| {
+                CoreError::new(ErrorCode::InvalidRequest, "Invalid Git hooks request")
+                    .with_details(error.to_string())
+            })
+            .and_then(git::list_hooks)
+        {
+            Ok(data) => CoreResponse::success(
+                id,
+                serde_json::to_value(data).expect("Git hooks response should encode"),
+            ),
+            Err(error) => CoreResponse::failure(id, error),
+        },
+        GitCommand::SetHookEnabled => {
+            match serde_json::from_value::<GitSetHookEnabledRequest>(payload)
+                .map_err(|error| {
+                    CoreError::new(ErrorCode::InvalidRequest, "Invalid Git hook toggle request")
+                        .with_details(error.to_string())
+                })
+                .and_then(git::set_hook_enabled)
+            {
+                Ok(data) => CoreResponse::success(
+                    id,
+                    serde_json::to_value(data).expect("Git hook toggle response should encode"),
+                ),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
         GitCommand::ConflictVersions => match git::conflict_versions::command(payload) {
             Ok(data) => CoreResponse::success(id, data),
             Err(error) => CoreResponse::failure(id, error),

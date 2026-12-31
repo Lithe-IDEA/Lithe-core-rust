@@ -4,8 +4,9 @@
 mod unix {
     use crate::support::TempDir;
     use lithe_platform::fs::{
-        add_execute_bits, directory_mode, has_execute_bit, is_launchable_file, owner_only_file,
-        restrict_directory_to_owner, unix_mode, OWNER_ONLY_DIRECTORY_MODE, OWNER_ONLY_FILE_MODE,
+        add_execute_bits, clear_execute_bits, directory_mode, has_execute_bit, is_launchable_file,
+        owner_only_file, restrict_directory_to_owner, unix_mode, OWNER_ONLY_DIRECTORY_MODE,
+        OWNER_ONLY_FILE_MODE,
     };
     use std::fs::{DirBuilder, OpenOptions, Permissions};
     use std::os::unix::fs::PermissionsExt;
@@ -63,6 +64,13 @@ mod unix {
             has_execute_bit(&folder) && !is_launchable_file(&folder),
             "a searchable directory is not a program"
         );
+
+        clear_execute_bits(&file).expect("clear execute bits");
+
+        let cleared = std::fs::metadata(&file).expect("metadata");
+        assert_eq!(permission_bits(&file), 0o644);
+        assert!(!has_execute_bit(&cleared));
+        assert!(!is_launchable_file(&cleared));
     }
 }
 
@@ -70,7 +78,9 @@ mod unix {
 mod windows {
     use crate::support::TempDir;
     use lithe_git_host::private_directory::PrivateDirectory;
-    use lithe_platform::fs::{add_execute_bits, has_execute_bit, is_launchable_file, unix_mode};
+    use lithe_platform::fs::{
+        add_execute_bits, clear_execute_bits, has_execute_bit, is_launchable_file, unix_mode,
+    };
     use std::fs::OpenOptions;
     use std::io::{Read, Write};
     use std::os::windows::fs::OpenOptionsExt;
@@ -83,6 +93,7 @@ mod windows {
         std::fs::write(&file, b"").expect("placeholder executable");
 
         add_execute_bits(&file).expect("adding execute bits does nothing");
+        clear_execute_bits(&file).expect("clearing execute bits does nothing");
 
         let metadata = std::fs::metadata(&file).expect("metadata");
         assert_eq!(unix_mode(&metadata), None);

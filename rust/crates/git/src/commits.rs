@@ -640,6 +640,7 @@ pub(crate) fn commit_selected_paths(
     message: String,
     amend: bool,
     identity: Vec<String>,
+    no_verify: bool,
 ) -> Result<GitCommandResponse, CoreError> {
     let operation = operation_state(GitOperationStateRequest {
         root: root.to_string(),
@@ -739,6 +740,9 @@ pub(crate) fn commit_selected_paths(
     let mut arguments = vec!["commit".into()];
     if amend {
         arguments.push("--amend".into());
+    }
+    if no_verify {
+        arguments.push("--no-verify".into());
     }
     arguments.extend(identity);
     arguments.extend(["-m".into(), message]);

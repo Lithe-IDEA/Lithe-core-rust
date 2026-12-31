@@ -32,6 +32,7 @@ mod git_file_context;
 mod git_graph_projection;
 mod git_history_rewrite;
 mod git_history_window;
+mod git_hooks;
 mod git_inherited_tags;
 mod git_patch_exchange;
 mod git_reference_tree;

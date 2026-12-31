@@ -48,6 +48,7 @@ mod history;
 mod history_edits;
 mod history_query;
 mod history_window;
+pub mod hooks;
 mod ignore;
 mod index_refresh;
 mod line_history;
@@ -128,6 +129,10 @@ pub use history::{
 };
 pub use history_query::query_command as history_query_command;
 pub use history_window::command as history_window_command;
+pub use hooks::{
+    list_hooks, set_hook_enabled, GitHookEntry, GitHookStatus, GitHooksRequest, GitHooksResponse,
+    GitHooksSource, GitSetHookEnabledRequest,
+};
 pub use ignore::local_exclude_plan_command;
 pub use metadata_watch::classify_command as metadata_classification_command;
 pub use metadata_watch::{

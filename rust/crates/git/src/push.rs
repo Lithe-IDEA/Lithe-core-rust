@@ -133,6 +133,7 @@ pub(crate) struct PushOptions<'a> {
     pub(crate) expected_push: Option<&'a GitPushExpectationRequest>,
     pub(crate) check_submodules: bool,
     pub(crate) push_target: Option<PushTargetChoiceRequest>,
+    pub(crate) no_verify: bool,
     pub(crate) branch_protection_rules: &'a [BranchProtectionRule],
 }
 
@@ -144,6 +145,7 @@ pub(crate) fn push(root: &str, options: PushOptions<'_>) -> Result<GitCommandRes
         expected_push,
         check_submodules,
         push_target,
+        no_verify,
         branch_protection_rules,
     } = options;
     let tag_scope = push_tags.unwrap_or("none");
@@ -200,6 +202,9 @@ pub(crate) fn push(root: &str, options: PushOptions<'_>) -> Result<GitCommandRes
     // `--porcelain` adds a machine-readable status line per ref, which is how a
     // refused branch is told apart from every other failure (push_rejection.rs).
     let mut arguments = vec!["push".to_string(), "--porcelain".to_string()];
+    if no_verify {
+        arguments.push("--no-verify".into());
+    }
     if check_submodules {
         arguments.push("--recurse-submodules=check".into());
     }
@@ -485,6 +490,7 @@ pub(crate) fn push_update(
             expected_push: None,
             check_submodules: request.check_submodules,
             push_target: request.push_target,
+            no_verify: request.no_verify,
             branch_protection_rules: &request.branch_protection_rules,
         },
     )?;
