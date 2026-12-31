@@ -244,3 +244,37 @@ fn untrusted_workspace_blocks_git_hooks_inspection() {
     assert_eq!(response["ok"], false, "{response}");
     assert_eq!(response["error"]["code"], "git_untrusted_workspace");
 }
+
+#[test]
+fn ambiguous_hook_names_are_read_only_and_never_change_either_file() {
+    let repo = Repository::new("git-hooks-conflict");
+    let active = repo.write_hook(".git/hooks", "pre-commit", "#!/bin/sh\nexit 0\n");
+    let disabled = repo.write_hook(
+        ".git/hooks",
+        "pre-commit.lithe-disabled",
+        "#!/bin/sh\nexit 1\n",
+    );
+    let before = [fs::read(&active).unwrap(), fs::read(&disabled).unwrap()];
+    let listed = repo.call("git.hooks", json!({}));
+    let conflicting: Vec<_> = listed["data"]["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["name"] == "pre-commit")
+        .collect();
+    assert_eq!(conflicting.len(), 2);
+    for enabled in [true, false] {
+        let response = repo.call(
+            "git.setHookEnabled",
+            json!({"name": "pre-commit", "enabled": enabled}),
+        );
+        assert_eq!(response["ok"], false, "{response}");
+        assert_eq!(response["error"]["code"], "invalid_request");
+    }
+    assert!(conflicting.iter().all(|hook| hook["toggleable"] == false));
+    assert_eq!(
+        before,
+        [fs::read(active).unwrap(), fs::read(disabled).unwrap()]
+    );
+    assert_eq!(listed, repo.call("git.hooks", json!({})));
+}

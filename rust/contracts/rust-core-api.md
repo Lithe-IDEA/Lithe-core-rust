@@ -2869,7 +2869,9 @@ enabled, toggleable, standard, sizeBytes}` where `status` is `active`,
 `git.setHookEnabled` accepts `{root, name, enabled}` and returns the updated
 hook entry. On Unix it toggles POSIX execute bits; on Windows it renames between
 `<name>` and `<name>.lithe-disabled` and refuses to overwrite an existing
-conflict. Read-only hook directories, `.sample` files, invalid names, and
+conflict. On either platform, if both spellings exist, both entries report
+`toggleable: false` and the command refuses either change with `invalid_request`.
+Read-only hook directories, `.sample` files, invalid names, and
 symlinks escaping the hooks directory are rejected with `invalid_request`.
 
 `git.write` (`commit`, `push`, `pushUpdate`) and `git.workspaceCommitPrepare`

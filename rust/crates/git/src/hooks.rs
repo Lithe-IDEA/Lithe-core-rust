@@ -198,6 +198,15 @@ pub fn list_hooks(request: GitHooksRequest) -> Result<GitHooksResponse, CoreErro
         }
     }
     sort_hooks(&mut hooks);
+    // Toggle requests address a logical hook by name, not by file path.
+    // Never offer to change the wrong file when both spellings exist.
+    for group in hooks.chunk_by_mut(|left, right| left.name == right.name) {
+        if group.len() > 1 {
+            for hook in group {
+                hook.toggleable = false;
+            }
+        }
+    }
 
     Ok(GitHooksResponse {
         directory: resolved.directory.to_string_lossy().into_owned(),
@@ -255,6 +264,14 @@ pub fn set_hook_enabled(request: GitSetHookEnabledRequest) -> Result<GitHookEntr
         ));
     }
 
+    // Recheck under the write lease even if the listing was unambiguous.
+    if active_exists && disabled_exists {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            format!("Cannot toggle hook '{name}' while both active and disabled files exist"),
+        ));
+    }
+
     let final_path = match Platform::HOST {
         Platform::Unix => {
             if request.enabled {
@@ -275,29 +292,13 @@ pub fn set_hook_enabled(request: GitSetHookEnabledRequest) -> Result<GitHookEntr
         Platform::Windows => {
             if request.enabled {
                 if disabled_exists {
-                    if active_exists {
-                        return Err(CoreError::new(
-                            ErrorCode::InvalidRequest,
-                            format!(
-                                "Cannot enable hook '{name}' because an active hook with the same name already exists"
-                            ),
-                        ));
-                    }
                     fs::rename(&disabled_path, &active_path).map_err(hook_io_error)?;
                 }
                 active_path
-            } else if active_exists {
-                if disabled_exists {
-                    return Err(CoreError::new(
-                        ErrorCode::InvalidRequest,
-                        format!(
-                            "Cannot disable hook '{name}' because '{name}{DISABLED_SUFFIX}' already exists"
-                        ),
-                    ));
-                }
-                fs::rename(&active_path, &disabled_path).map_err(hook_io_error)?;
-                disabled_path
             } else {
+                if active_exists {
+                    fs::rename(&active_path, &disabled_path).map_err(hook_io_error)?;
+                }
                 disabled_path
             }
         }
