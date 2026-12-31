@@ -81,6 +81,13 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             "Submodule publication checks require a push operation",
         ));
     }
+    if request.no_verify && !matches!(request.operation.as_str(), "commit" | "push" | "pushUpdate")
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidRequest,
+            "Skipping Git hooks requires a commit or push operation",
+        ));
+    }
     if request.expected_update.is_some() && request.operation != "pullReviewed" {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
@@ -117,6 +124,7 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
     } else {
         BTreeSet::new()
     };
+    branch_protection::validate_rules(&request.branch_protection_rules)?;
     let root = validate_root(&request.root)?;
     // Each writer waits only for writers of the same repository state. Clone
     // has no existing repository whose state it could race.
@@ -169,11 +177,21 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             let identity = commit_identity(request.author.as_deref(), request.sign_off)?;
             if !request.paths.is_empty() {
                 let paths = validate_paths(&request.paths)?;
-                return commit_selected_paths(&root, paths, message, request.amend, identity);
+                return commit_selected_paths(
+                    &root,
+                    paths,
+                    message,
+                    request.amend,
+                    identity,
+                    request.no_verify,
+                );
             }
             arguments = vec!["commit".into()];
             if request.amend {
                 arguments.push("--amend".into());
+            }
+            if request.no_verify {
+                arguments.push("--no-verify".into());
             }
             arguments.extend(identity);
             arguments.extend(["-m".into(), message]);
@@ -238,7 +256,11 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             };
         }
         "publishBranch" => {
-            return publish_branch(&root, request.name.as_deref());
+            return publish_branch(
+                &root,
+                request.name.as_deref(),
+                &request.branch_protection_rules,
+            );
         }
         "renameBranch" => {
             let name = validated_branch_name(&root, request.name.as_deref())?;
@@ -282,6 +304,13 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
                     ErrorCode::InvalidRequest,
                     "The current branch cannot be deleted",
                 ));
+            }
+            if let Some(blocked) = branch_protection::check_write(
+                &branch,
+                BranchProtectionAction::DeleteLocal,
+                &request.branch_protection_rules,
+            )? {
+                return Ok(blocked);
             }
             return delete_branch(
                 &root,
@@ -472,6 +501,13 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             }
             let (remote, branch) =
                 mutations::remote_branch_components(&root, &reference.full_name)?;
+            if let Some(blocked) = branch_protection::check_write(
+                &branch,
+                BranchProtectionAction::DeleteRemote,
+                &request.branch_protection_rules,
+            )? {
+                return Ok(blocked);
+            }
             _resolved_lease = operation_lease::OperationLease::acquire(
                 &root,
                 &request.operation,
@@ -497,12 +533,16 @@ fn write_with_trace(request: GitWriteRequest) -> Result<GitCommandResponse, Core
             let reference = optional_write_request_reference(&root, &request)?;
             return push(
                 &root,
-                reference.as_deref(),
-                request.force,
-                request.push_tags.as_deref(),
-                request.expected_push.as_ref(),
-                request.check_submodules,
-                request.push_target,
+                PushOptions {
+                    reference: reference.as_deref(),
+                    force: request.force,
+                    push_tags: request.push_tags.as_deref(),
+                    expected_push: request.expected_push.as_ref(),
+                    check_submodules: request.check_submodules,
+                    push_target: request.push_target,
+                    no_verify: request.no_verify,
+                    branch_protection_rules: &request.branch_protection_rules,
+                },
             );
         }
         "pushUpdate" => return push_update(&root, &request),

@@ -965,6 +965,8 @@ or removing a command fails until the table changes in the same commit.
 | `git.testRemote` | Ask a remote URL for its branches to test the connection |
 | `git.trackingOverview` | Return every local branch's upstream, its state, ahead/behind counts and the remote a push uses |
 | `git.reflog` | Return where a reference has pointed, newest first, marking commits no branch, tag or remote-tracking branch reaches |
+| `git.hooks` | List Git hooks in the repository's effective hooks directory with provenance, executability, and editability |
+| `git.setHookEnabled` | Enable or disable one hook in the repository's default hooks directory using platform-appropriate semantics |
 | `git.conflictVersions` | Return the ancestor, current and incoming index versions of one conflicted file |
 | `git.tags` | Return tag names, tag object IDs, target IDs, dates, and annotations |
 | `git.parseCheckoutMetadata` | Interpret bounded HEAD text without filesystem access |
@@ -993,6 +995,7 @@ or removing a command fails until the table changes in the same commit.
 | `git.historyCursorClose` | Release an unfinished incremental history cursor and its Git process |
 | `git.historyLocate` | Append bounded history pages until one commit is found and report the budget, window cursor, and exhaustion |
 | `git.branchNamePreview` | Clean and validate a new branch name against already loaded references without running Git |
+| `git.branchProtectionCheck` | Validate branch protection glob rules and evaluate candidate branch names without running Git |
 | `git.repositoryColorAssignments` | Assign color slots to a bounded page of ordered repository identities |
 | `git.workspaceRepositorySelection` | Choose the workspace repository, or the set of repositories, a view acts on and the others it lists for switching, from discovery entries and the previous pick |
 | `git.workspaceChangeGroups` | Group every workspace repository's status changes, plan each group's and the workspace line's staging, and report what a listed ancestor records for a submodule |
@@ -1556,6 +1559,21 @@ refused it), or `other`. `updatable` is true only for the pushed branch with
 `message` is a safe English fallback and `details` the combined output.
 Samples: `rust/fixtures/git/push-rejection-v1.json`.
 
+When a `git.write` operation (`push`, `pushUpdate`, `publishBranch`,
+`deleteBranch`, or `deleteRemoteBranch`) is blocked by caller-supplied
+`branchProtectionRules`, the failed response reports
+`operationError.code = "git_branch_protected"`, `outcomeAuthoritative: true`,
+and `branchProtection: { branch, action, matchedRules }`, where `branch` is the
+normalized short branch name (leading `refs/heads/` stripped), `action` is
+`forcePush`, `directPush`, `deleteLocal`, or `deleteRemote` (a rule with only
+`blockDirectPush` reports `directPush` even when blocking a forced push), and
+`matchedRules` lists every matching rule in input order with its `pattern`,
+`source` (`local` or `remote`), and boolean flags. Rule lists hold at most 256
+rules and each pattern has at most 256 Unicode scalar values without whitespace,
+ASCII control characters, leading/trailing `/`, `//`, or `..`; invalid rules
+fail with `invalid_request` before running Git.
+Samples: `rust/fixtures/git/branch-protection-v1.json`.
+
 `git.remoteUrl` accepts `{ root, remote }` and returns `{ url: string | null }`.
 It uses the internal configuration-read path: a missing key is successful and
 produces no command row. Invalid requests and real access/executable failures
@@ -1947,7 +1965,7 @@ fetch is due (0 when `due`) and `null` while paused. Unknown fields return
 `setRemoteUrl`, `setRemoteUrls`, `setPushRemote`, and `setPushDefault`. Optional fields are `paths`, `reference`, `referenceKind`,
 `gitReference`, `revision`, `revisions`, `name`, `message`, `lightweight`, `signed`, `remote`, `url`, `urls`, `pushUrls`, `destination`, `mode`,
 `includeUntracked`, `checkout`, `amend`, `author`, `signOff`, `force`, `pushTags`, `expectedPush`, `autoStash`,
-`worktreeMode`, `noCheckout`, `expectedBranch`, `expectedUpdate`, `expectedState`, `keepLocalCommits`, and `renameSources`.
+`worktreeMode`, `noCheckout`, `expectedBranch`, `expectedUpdate`, `expectedState`, `keepLocalCommits`, `renameSources`, and `branchProtectionRules`.
 The four history actions require the reviewed `expectedState` described below.
 The remote operations edit the repository's remote configuration without touching the network:
 `addRemote` takes the new `name` and `url`, `renameRemote` the existing `remote` and the new `name`,
@@ -2253,12 +2271,31 @@ and checks out that branch at a detached HEAD when needed, then pushes it with
 an upstream. If the push fails, the local branch is intentionally retained so
 the user can fix credentials or connectivity and retry without losing commits.
 
+`git.branchProtectionCheck` is pure: it never starts Git or accesses the
+filesystem. It accepts `{ rules?, repositoryRules?, branches?, candidatePattern? }`
+and rejects unknown fields. A repository list replaces the global list. An
+explicit empty list at either level disables protection for that scope. If
+neither is supplied, Core protects `main` and `master` against force pushes
+and deletion while allowing ordinary pushes. These are local IDE safeguards.
+They do not change remote policy or terminal commands. The host passes the
+returned `effectiveRules` to the corresponding preview or write. Existing
+writes without protection fields keep their original behavior.
+
+Core validates the chosen list and returns `invalid_request` for invalid
+stored rules. A draft `candidatePattern` never changes the list. If invalid,
+`inputIssue` is one of `empty`, `tooLong`, `whitespace`, `slashes` or
+`tooMany`. An existing pattern can still be edited at the limit. The result is
+`{ effectiveRules, inputIssue?, evaluations: [{ branch, blockForcePush, blockDelete, blockDirectPush, matchedRules }] }`
+with one entry per input branch in order (unmatched branches carry all-false
+flags and an empty `matchedRules` list).
+
 `git.pushPreview` accepts `root`, an optional complete local `gitReference` or
-legacy `reference`, an optional bounded `limit`, `pushTags`, and an optional
-`pushTarget`. It returns `localBranch`,
+legacy `reference`, an optional bounded `limit`, `pushTags`, an optional
+`pushTarget`, and optional `branchProtectionRules`. It returns `localBranch`,
 `localHead`, `remote`, `remoteBranch`, `targetKind`, `createsRemoteBranch`,
 nullable `remoteTrackingOid`, nullable `upstream`, exact reviewed `tags`,
-`commits`, and `hasMore` using `rust/fixtures/git/push-preview-v1.json`.
+`commits`, `hasMore`, and optional `branchProtection` (present when at least
+one rule matches `remoteBranch`) using `rust/fixtures/git/push-preview-v1.json`.
 `targetKind` describes how `remoteBranch` relates to the local branch:
 `tracking` when both names match, `publish` when the branch has no upstream on the
 selected remote and will be published under its own name, and `divergent` when the
@@ -2303,9 +2340,12 @@ explicitly configures the reviewed local branch after a successful first push.
 IntelliJ IDEA's Push dialog, which lists every repository of a project with what
 it would push. It accepts `repositories: [{ id, root }]` (the bindings
 `git.workspaceCommitPrepare` takes, at most 10,000, IDs unique), an optional
-`limit` (default 100) and `pushTags` applied to every preview, and optional
+`limit` (default 100) and `pushTags` applied to every preview, optional
 `pushTargets: { <repository-id>: "publish" | "upstream" }` for divergent
-upstreams. It returns `{ repositories: [{ id, state, branch?, preview?,
+upstreams, optional global `branchProtectionRules`, and optional
+`repositoryBranchProtectionRules: { <repository-id>: BranchProtectionRule[] }`
+(an explicit empty list overrides and clears global rules for that repository;
+keys naming no listed repository return `invalid_request`). It returns `{ repositories: [{ id, state, branch?, preview?,
 needsTarget, records, detail? }] }` with one entry per binding. `state` is
 `ready` (commits to send, or the remote branch does not exist yet), `upToDate`,
 `noRemote` (no remote configured), `emptyRepository` (the branch has no commit),
@@ -2862,6 +2902,32 @@ subject, `time` is when the reference moved in Unix seconds, and `referenced`
 is false for a commit that only the reflog still keeps. A reference without a
 reflog returns no entries; `truncated` is true when the reflog has more than
 `limit` entries.
+
+`git.hooks` accepts `{root}` and returns `{directory, directoryExists, source,
+configuredPath?, editable, readOnlyReason?, hooks}`. `directory` is resolved via
+`git rev-parse --path-format=absolute --git-path hooks` (respecting
+`core.hooksPath` and linked worktree common directories). `source` is `default`,
+`repositoryConfig`, `globalConfig`, `systemConfig`, `worktreeConfig`, or
+`unknown`. Custom `core.hooksPath` directories and remote workspaces report
+`editable: false` with `readOnlyReason` (`customHooksPath` or
+`remoteWorkspace`). Each entry in `hooks` is `{name, path, status, executable,
+enabled, toggleable, standard, sizeBytes}` where `status` is `active`,
+`disabledByPermission`, `disabledBySuffix`, or `sample`.
+
+`git.setHookEnabled` accepts `{root, name, enabled}` and returns the updated
+hook entry. On Unix it toggles POSIX execute bits; on Windows it renames between
+`<name>` and `<name>.lithe-disabled` and refuses to overwrite an existing
+conflict. On either platform, if both spellings exist, both entries report
+`toggleable: false` and the command refuses either change with `invalid_request`.
+Read-only hook directories, `.sample` files, invalid names, and
+symlinks escaping the hooks directory are rejected with `invalid_request`.
+
+`git.write` (`commit`, `push`, `pushUpdate`) and `git.workspaceCommitPrepare`
+optionally accept `noVerify: true` to pass `--no-verify` to Git; other
+`git.write` operations reject `noVerify: true` with `invalid_request`.
+`git.workspaceCommitPrepare` records `noVerify: true` in `session.plan` (omitted
+when false) so `git.workspaceCommitStep` forwards it to both commit and push
+steps.
 
 `git.conflictVersions` accepts `{root, path}` with a repository-relative `/`
 path and returns `{base?, ours?, theirs?}`: the texts of index stages 1, 2 and

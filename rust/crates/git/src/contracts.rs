@@ -1,5 +1,9 @@
 //! Serializable Git responses shared across every host boundary.
 
+pub use crate::branch_protection::{
+    BranchProtectionAction, BranchProtectionEvaluation, BranchProtectionMatch,
+    BranchProtectionRule, BranchProtectionSource, BranchProtectionViolation,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
@@ -298,6 +302,9 @@ pub struct GitPushPreviewResponse {
     pub commits: Vec<GitCommitResponse>,
     /// Whether more commits exist beyond the bounded preview.
     pub has_more: bool,
+    /// Branch protection evaluation for `remote_branch`, when any rule matches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_protection: Option<BranchProtectionEvaluation>,
 }
 
 #[derive(Debug, Clone, Serialize)]

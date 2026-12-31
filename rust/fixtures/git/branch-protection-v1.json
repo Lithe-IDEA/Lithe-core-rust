@@ -1,0 +1,136 @@
+{
+  "description": "Shared branch protection glob matching, rule validation, and multi-rule evaluation cases.",
+  "errorCode": "git_branch_protected",
+  "globCases": [
+    {
+      "name": "exact main",
+      "pattern": "main",
+      "matches": ["main", "refs/heads/main"],
+      "nonMatches": ["master", "main2", "team/main", "main/sub"]
+    },
+    {
+      "name": "exact master",
+      "pattern": "master",
+      "matches": ["master", "refs/heads/master"],
+      "nonMatches": ["main", "master/dev", "team/master"]
+    },
+    {
+      "name": "single segment wildcard",
+      "pattern": "release/*",
+      "matches": ["release/1.0", "release/2026-q4", "refs/heads/release/1.0"],
+      "nonMatches": ["release", "release/1.0/patch", "my-release/1.0"]
+    },
+    {
+      "name": "trailing recursive wildcard",
+      "pattern": "hotfix/**",
+      "matches": ["hotfix/a", "hotfix/2026/a", "hotfix/a/b/c", "refs/heads/hotfix/2026/a"],
+      "nonMatches": ["hotfix", "hotfix2/a", "team/hotfix/a"]
+    },
+    {
+      "name": "leading recursive wildcard",
+      "pattern": "**/main",
+      "matches": ["main", "team/main", "org/team/main", "refs/heads/team/main"],
+      "nonMatches": ["xmain", "team/xmain", "main/sub"]
+    },
+    {
+      "name": "middle recursive wildcard",
+      "pattern": "a/**/b",
+      "matches": ["a/b", "a/x/b", "a/x/y/b"],
+      "nonMatches": ["ab", "ax/b", "a/xb", "a/b/c"]
+    },
+    {
+      "name": "single character wildcard and literal dot",
+      "pattern": "v?.?",
+      "matches": ["v1.0", "va.b"],
+      "nonMatches": ["v10.0", "v/.0", "v1a0", "v1.0.1"]
+    },
+    {
+      "name": "literal regex metacharacters",
+      "pattern": "rel-1.0+build(1)[rc]",
+      "matches": ["rel-1.0+build(1)[rc]"],
+      "nonMatches": ["rel-1x0+build(1)[rc]", "rel-10+build1rc", "rel-1.0+build(1)[r]"]
+    }
+  ],
+  "evaluationCases": [
+    {
+      "name": "multi-rule logical OR merge preserves input order",
+      "branch": "release/1.0",
+      "rules": [
+        {
+          "pattern": "main",
+          "blockForcePush": true,
+          "blockDelete": true,
+          "blockDirectPush": true
+        },
+        {
+          "pattern": "release/*",
+          "blockForcePush": true,
+          "blockDelete": false,
+          "blockDirectPush": false
+        },
+        {
+          "pattern": "**",
+          "blockForcePush": false,
+          "blockDelete": true,
+          "blockDirectPush": false,
+          "source": "remote"
+        }
+      ],
+      "expected": {
+        "branch": "release/1.0",
+        "blockForcePush": true,
+        "blockDelete": true,
+        "blockDirectPush": false,
+        "matchedRules": [
+          {
+            "pattern": "release/*",
+            "source": "local",
+            "blockForcePush": true,
+            "blockDelete": false,
+            "blockDirectPush": false
+          },
+          {
+            "pattern": "**",
+            "source": "remote",
+            "blockForcePush": false,
+            "blockDelete": true,
+            "blockDirectPush": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "unmatched branch evaluates to null",
+      "branch": "feature/topic",
+      "rules": [
+        {
+          "pattern": "main",
+          "blockForcePush": true,
+          "blockDelete": true,
+          "blockDirectPush": false
+        },
+        {
+          "pattern": "release/*",
+          "blockForcePush": true,
+          "blockDelete": false,
+          "blockDirectPush": false
+        }
+      ],
+      "expected": null
+    }
+  ],
+  "invalidPatterns": [
+    { "name": "empty", "pattern": "" },
+    { "name": "exceeds 256 chars", "pattern": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    { "name": "contains space", "pattern": "main branch" },
+    { "name": "contains tab", "pattern": "main\t" },
+    { "name": "contains newline", "pattern": "main\n" },
+    { "name": "contains nul", "pattern": "main\u0000" },
+    { "name": "contains ascii control", "pattern": "main\u0007" },
+    { "name": "contains ascii del", "pattern": "main\u007f" },
+    { "name": "contains double dot", "pattern": "a..b" },
+    { "name": "leading slash", "pattern": "/main" },
+    { "name": "trailing slash", "pattern": "main/" },
+    { "name": "double slash", "pattern": "a//b" }
+  ]
+}

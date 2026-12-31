@@ -19,6 +19,7 @@ mod file_name_order;
 mod file_operations;
 mod git;
 mod git_branch_delete;
+mod git_branch_protection;
 mod git_change_targets;
 mod git_changed_file_groups;
 #[cfg(unix)]
@@ -31,6 +32,7 @@ mod git_file_context;
 mod git_graph_projection;
 mod git_history_rewrite;
 mod git_history_window;
+mod git_hooks;
 mod git_inherited_tags;
 mod git_patch_exchange;
 mod git_reference_tree;

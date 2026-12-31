@@ -11,6 +11,7 @@
 mod authentication_failure;
 mod auto_fetch;
 mod branch_names;
+pub mod branch_protection;
 pub mod catalog;
 mod change_targets;
 mod changed_file_groups;
@@ -47,6 +48,7 @@ mod history;
 mod history_edits;
 mod history_query;
 mod history_window;
+pub mod hooks;
 mod ignore;
 mod index_refresh;
 mod line_history;
@@ -91,6 +93,10 @@ mod write;
 // The response and reference types stay owned by the module; callers consume
 // them through the command contract instead of naming more shared types.
 pub use branch_names::{preview as branch_name_preview, GitBranchNamePreviewRequest};
+pub use branch_protection::{
+    branch_protection_check_command, BranchProtectionAction, BranchProtectionEvaluation,
+    BranchProtectionMatch, BranchProtectionRule, BranchProtectionSource, BranchProtectionViolation,
+};
 pub use fetch::{plan as fetch_plan, GitFetchOptions, GitFetchPlanRequest};
 pub use untracked_directories::{untracked_directory, GitUntrackedDirectoryRequest};
 
@@ -123,6 +129,10 @@ pub use history::{
 };
 pub use history_query::query_command as history_query_command;
 pub use history_window::command as history_window_command;
+pub use hooks::{
+    list_hooks, set_hook_enabled, GitHookEntry, GitHookStatus, GitHooksRequest, GitHooksResponse,
+    GitHooksSource, GitSetHookEnabledRequest,
+};
 pub use ignore::local_exclude_plan_command;
 pub use metadata_watch::classify_command as metadata_classification_command;
 pub use metadata_watch::{

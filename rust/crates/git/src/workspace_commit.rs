@@ -83,6 +83,9 @@ pub struct Plan {
     /// Whether every commit gets a `Signed-off-by` trailer for the committer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sign_off: bool,
+    /// Whether commits and pushes in this plan skip Git hooks (`--no-verify`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_verify: bool,
     pub(crate) push: bool,
     /// Confirmed destinations by repository ID, only for branches whose upstream has
     /// a different name. Each repository is guarded separately because two
@@ -146,6 +149,9 @@ pub struct PrepareRequest {
     /// Whether every commit gets a `Signed-off-by` trailer for the committer.
     #[serde(default)]
     pub sign_off: bool,
+    /// Whether commits and pushes in this plan skip Git hooks (`--no-verify`).
+    #[serde(default)]
+    pub no_verify: bool,
     #[serde(default)]
     pub(crate) push: bool,
     /// Destinations the user confirmed by repository ID, answering earlier
@@ -452,6 +458,7 @@ fn build_plan_with(
         amend: request.amend,
         author: request.author,
         sign_off: request.sign_off,
+        no_verify: request.no_verify,
         push: request.push,
         push_targets,
         include_parent_references: request.include_parent_references,
@@ -841,6 +848,7 @@ fn prepare_step(
         request.amend = session.plan.amend && !expected.staged_paths.is_empty();
         request.author = session.plan.author.clone();
         request.sign_off = session.plan.sign_off;
+        request.no_verify = session.plan.no_verify;
     } else if session.plan.push && !session.results[id].pushed {
         request.operation = "push".into();
         request.reference = Some(expected.branch.clone().ok_or_else(|| {
@@ -848,6 +856,7 @@ fn prepare_step(
         })?);
         request.check_submodules = true;
         request.push_target = confirmed_push_target;
+        request.no_verify = session.plan.no_verify;
     } else {
         return Ok(None);
     }

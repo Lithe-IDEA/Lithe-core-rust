@@ -1012,6 +1012,10 @@ pub enum GitCommand {
     TestRemote,
     /// Lists where a reference has pointed, marking commits no ref reaches (`git.reflog`).
     Reflog,
+    /// Lists Git hooks in the repository's effective hooks directory (`git.hooks`).
+    Hooks,
+    /// Enables or disables one Git hook in the repository's default hooks directory (`git.setHookEnabled`).
+    SetHookEnabled,
     /// Reads the index stages of one conflicted file (`git.conflictVersions`).
     ConflictVersions,
     /// Lists tags with object and target identities.
@@ -1062,6 +1066,8 @@ pub enum GitCommand {
     HistoryLocate,
     /// Cleans and validates a new branch name in loaded references (`git.branchNamePreview`).
     BranchNamePreview,
+    /// Evaluates branch protection rules against candidate branch names (`git.branchProtectionCheck`).
+    BranchProtectionCheck,
     /// Assigns palette slots to a page of ordered repository identities.
     RepositoryColorAssignments,
     /// Chooses the workspace repositories a view acts on (`git.workspaceRepositorySelection`).
@@ -1957,6 +1963,8 @@ impl CoreCommand {
             "git.trackingOverview" => Some(Self::Git(GitCommand::TrackingOverview)),
             "git.testRemote" => Some(Self::Git(GitCommand::TestRemote)),
             "git.reflog" => Some(Self::Git(GitCommand::Reflog)),
+            "git.hooks" => Some(Self::Git(GitCommand::Hooks)),
+            "git.setHookEnabled" => Some(Self::Git(GitCommand::SetHookEnabled)),
             "git.conflictVersions" => Some(Self::Git(GitCommand::ConflictVersions)),
             "git.tags" => Some(Self::Git(GitCommand::Tags)),
             "git.parseCheckoutMetadata" => Some(Self::Git(GitCommand::ParseCheckoutMetadata)),
@@ -2008,6 +2016,7 @@ impl CoreCommand {
             "git.changedFileGroups" => Some(Self::Git(GitCommand::ChangedFileGroups)),
             "git.worktreeCreationPreview" => Some(Self::Git(GitCommand::WorktreeCreationPreview)),
             "git.pushPreview" => Some(Self::Git(GitCommand::PushPreview)),
+            "git.branchProtectionCheck" => Some(Self::Git(GitCommand::BranchProtectionCheck)),
             "git.workspacePushPreview" => Some(Self::Git(GitCommand::WorkspacePushPreview)),
             "git.commit" => Some(Self::Git(GitCommand::Commit)),
             "git.commitFiles" => Some(Self::Git(GitCommand::CommitFiles)),
@@ -2288,6 +2297,10 @@ mod tests {
         assert!(matches!(
             CoreCommand::parse("git.pushPreview"),
             Some(CoreCommand::Git(GitCommand::PushPreview))
+        ));
+        assert!(matches!(
+            CoreCommand::parse("git.branchProtectionCheck"),
+            Some(CoreCommand::Git(GitCommand::BranchProtectionCheck))
         ));
         assert!(matches!(
             CoreCommand::parse("git.workspacePushPreview"),

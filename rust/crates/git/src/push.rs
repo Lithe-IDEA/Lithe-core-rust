@@ -30,6 +30,7 @@ struct PushTarget {
 /// Resolves the remote destination and commits that a subsequent push will use.
 pub fn push_preview(request: GitPushPreviewRequest) -> Result<GitPushPreviewResponse, CoreError> {
     let root = validate_root(&request.root)?;
+    branch_protection::validate_rules(&request.branch_protection_rules)?;
     let reference = if let Some(reference) = request.git_reference.as_ref() {
         let reference = validated_git_reference(&root, reference)?;
         if reference.kind != "local" {
@@ -73,6 +74,10 @@ pub fn push_preview(request: GitPushPreviewRequest) -> Result<GitPushPreviewResp
         ]
     };
     let (commits, has_more) = read_commit_log(&root, selectors, limit, "Git push preview failed")?;
+    let branch_protection = branch_protection::evaluate_branch(
+        &target.remote_branch,
+        &request.branch_protection_rules,
+    )?;
 
     Ok(GitPushPreviewResponse {
         local_branch: target.local_branch,
@@ -86,6 +91,7 @@ pub fn push_preview(request: GitPushPreviewRequest) -> Result<GitPushPreviewResp
         tags,
         commits,
         has_more,
+        branch_protection,
     })
 }
 
@@ -120,15 +126,28 @@ pub(crate) fn push_destination_needs_confirmation(
     )
 }
 
-pub(crate) fn push(
-    root: &str,
-    reference: Option<&str>,
-    force: bool,
-    push_tags: Option<&str>,
-    expected_push: Option<&GitPushExpectationRequest>,
-    check_submodules: bool,
-    push_target: Option<PushTargetChoiceRequest>,
-) -> Result<GitCommandResponse, CoreError> {
+pub(crate) struct PushOptions<'a> {
+    pub(crate) reference: Option<&'a str>,
+    pub(crate) force: bool,
+    pub(crate) push_tags: Option<&'a str>,
+    pub(crate) expected_push: Option<&'a GitPushExpectationRequest>,
+    pub(crate) check_submodules: bool,
+    pub(crate) push_target: Option<PushTargetChoiceRequest>,
+    pub(crate) no_verify: bool,
+    pub(crate) branch_protection_rules: &'a [BranchProtectionRule],
+}
+
+pub(crate) fn push(root: &str, options: PushOptions<'_>) -> Result<GitCommandResponse, CoreError> {
+    let PushOptions {
+        reference,
+        force,
+        push_tags,
+        expected_push,
+        check_submodules,
+        push_target,
+        no_verify,
+        branch_protection_rules,
+    } = options;
     let tag_scope = push_tags.unwrap_or("none");
     let tag_argument = match tag_scope {
         "none" => None,
@@ -152,6 +171,17 @@ pub(crate) fn push(
             target.upstream.as_deref().unwrap_or_default(),
         ));
     }
+    if let Some(blocked) = branch_protection::check_write(
+        &target.remote_branch,
+        if force {
+            BranchProtectionAction::ForcePush
+        } else {
+            BranchProtectionAction::DirectPush
+        },
+        branch_protection_rules,
+    )? {
+        return Ok(blocked);
+    }
     // The destination remote is only known now; its tracking refs join the lease.
     let _remote_lease = operation_lease::OperationLease::acquire(
         root,
@@ -172,6 +202,9 @@ pub(crate) fn push(
     // `--porcelain` adds a machine-readable status line per ref, which is how a
     // refused branch is told apart from every other failure (push_rejection.rs).
     let mut arguments = vec!["push".to_string(), "--porcelain".to_string()];
+    if no_verify {
+        arguments.push("--no-verify".into());
+    }
     if check_submodules {
         arguments.push("--recurse-submodules=check".into());
     }
@@ -304,6 +337,13 @@ pub(crate) fn push_update(
             &target.remote,
             target.upstream.as_deref().unwrap_or_default(),
         ));
+    }
+    if let Some(blocked) = branch_protection::check_write(
+        &target.remote_branch,
+        BranchProtectionAction::DirectPush,
+        &request.branch_protection_rules,
+    )? {
+        return Ok(blocked);
     }
 
     // Only the branch the push targets is fetched, into the remote-tracking ref
@@ -443,12 +483,16 @@ pub(crate) fn push_update(
 
     let mut pushed = push(
         root,
-        Some(&reference),
-        false,
-        request.push_tags.as_deref(),
-        None,
-        request.check_submodules,
-        request.push_target,
+        PushOptions {
+            reference: Some(&reference),
+            force: false,
+            push_tags: request.push_tags.as_deref(),
+            expected_push: None,
+            check_submodules: request.check_submodules,
+            push_target: request.push_target,
+            no_verify: request.no_verify,
+            branch_protection_rules: &request.branch_protection_rules,
+        },
     )?;
     if pushed.exit_code == 0 {
         pushed.push_update = Some(GitPushUpdateResponse {
@@ -1179,8 +1223,16 @@ pub(crate) fn validate_push_component(value: &str) -> Result<(), CoreError> {
 pub(crate) fn publish_branch(
     root: &str,
     name: Option<&str>,
+    branch_protection_rules: &[BranchProtectionRule],
 ) -> Result<GitCommandResponse, CoreError> {
     let name = validated_branch_name(root, name)?;
+    if let Some(blocked) = branch_protection::check_write(
+        &name,
+        BranchProtectionAction::DirectPush,
+        branch_protection_rules,
+    )? {
+        return Ok(blocked);
+    }
     match optional_current_branch(root)? {
         Some(current) if current != name => {
             return Err(CoreError::new(
