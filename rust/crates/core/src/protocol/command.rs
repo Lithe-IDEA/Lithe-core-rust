@@ -146,11 +146,15 @@ pub enum CoreCommand {
     MarkdownRender,
     /// Outlines the headings of shared Markdown as document symbols (`markdown.outline`).
     MarkdownOutline,
+    /// Projects native Markdown TOC hierarchy, numbering, filtering, and section folds (`markdown.toc`).
+    MarkdownToc,
     /// Plans bounded Markdown formatting and slash insertion ("markdown.editPlan").
     MarkdownEditPlan,
     /// Decides what a link or an image of a rendered Markdown document points at
     /// (`markdown.resolveReference`).
     MarkdownResolveReference,
+    /// Counts prose CJK characters, English words, characters, and paragraphs (`markdown.stats`).
+    MarkdownStats,
     /// Finds the site an HTML file is previewed as and the document's address in it
     /// (`htmlPreview.site`).
     HtmlPreviewSite,
@@ -1654,8 +1658,10 @@ impl CoreCommand {
             "process.listeningPorts" => Some(Self::ProcessListeningPorts),
             "markdown.render" => Some(Self::MarkdownRender),
             "markdown.outline" => Some(Self::MarkdownOutline),
+            "markdown.toc" => Some(Self::MarkdownToc),
             "markdown.editPlan" => Some(Self::MarkdownEditPlan),
             "markdown.resolveReference" => Some(Self::MarkdownResolveReference),
+            "markdown.stats" => Some(Self::MarkdownStats),
             "htmlPreview.site" => Some(Self::HtmlPreviewSite),
             "htmlPreview.resolveRequest" => Some(Self::HtmlPreviewResolveRequest),
             "keymap.parseContext" => Some(Self::Keymap(KeymapCommand::ParseContext)),

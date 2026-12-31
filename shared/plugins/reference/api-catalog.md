@@ -114,8 +114,8 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-09 | `documents/list` | 列出已打开文档的摘要 | `documents.read` | 0 |
 | API-09 | `documents/getSnapshot` | 读取文档当前缓冲区的全文，包含未保存的修改；超过 128 KiB 时用 `offset` 分段读取 | `documents.read` | 0 |
 | API-09 | `editor/getActive` | 读取前台文本标签的文档摘要，没有时为 `null` | `documents.read` | 0 |
-| API-09 | `editor/getSelections` | 读取文档的全部选区和主选区 | `documents.read` | 0 |
-| API-10 | `editor/applyEdits` | 按范围批量编辑，先校验 `expectedVersion` | `editor.edit` | 0 |
+| API-09 | `editor/getSelections` | 读取文档选区和主选区，查询是否支持随编辑保存选区 | `documents.read` | 0 |
+| API-10 | `editor/applyEdits` | 校验 `expectedVersion` 后批量编辑，可附带编辑前后的主选区 | `editor.edit` | 0 |
 | API-10 | `editor/replaceSelections` | 替换选区的文本：一个替换文本用于全部选区，或每个选区一个 | `editor.edit` | 0 |
 | API-10 | `editor/insertText` | 在指定位置插入文本 | `editor.edit` | 0 |
 | API-11 | `documents/save` | 保存打开的文档，写入当前全部内容；可带 `expectedVersion`；文件在磁盘上变了时返回 `plugin.host.diskChanged`，不写入 | `documents.save` | 0 |
@@ -368,8 +368,8 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-09 | `documents/list` | Lists summaries of the open documents | `documents.read` | 0 |
 | API-09 | `documents/getSnapshot` | Reads the full text of a document's current buffer, unsaved changes included; over 128 KiB, `offset` reads it in parts | `documents.read` | 0 |
 | API-09 | `editor/getActive` | Reads the document summary of the foreground text tab, or `null` | `documents.read` | 0 |
-| API-09 | `editor/getSelections` | Reads all of a document's selections and the primary one | `documents.read` | 0 |
-| API-10 | `editor/applyEdits` | Applies a batch of range edits after checking `expectedVersion` | `editor.edit` | 0 |
+| API-09 | `editor/getSelections` | Reads selections, primary index and support for edit selections | `documents.read` | 0 |
+| API-10 | `editor/applyEdits` | Applies a versioned edit batch with optional before/after selections | `editor.edit` | 0 |
 | API-10 | `editor/replaceSelections` | Replaces the text of selections: one replacement for all of them, or one per selection | `editor.edit` | 0 |
 | API-10 | `editor/insertText` | Inserts text at a position | `editor.edit` | 0 |
 | API-11 | `documents/save` | Saves an open document, writing all of its current text; takes an optional `expectedVersion`; when the file changed on disk it returns `plugin.host.diskChanged` and writes nothing | `documents.save` | 0 |

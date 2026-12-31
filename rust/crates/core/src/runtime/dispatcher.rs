@@ -6,7 +6,7 @@
 use crate::project::{
     self, DocumentLifecycleRequest, FileReadRequest, FileWriteRequest, HtmlPreviewRequest,
     HtmlPreviewSiteRequest, MarkdownOutlineRequest, MarkdownReferenceRequest,
-    MarkdownRenderRequest,
+    MarkdownRenderRequest, MarkdownStatsRequest, MarkdownTocRequest,
 };
 use crate::protocol::{
     CoreCommand, CoreError, CoreRequest, CoreResponse, ErrorCode, GitCommand, LspCommand,
@@ -206,14 +206,14 @@ fn execute_parsed(mut parsed: CoreRequest, document: Option<Document<'_>>) -> Di
     if matches!(document, Some(Document::Chunks(_)))
         && !matches!(
             command,
-            CoreCommand::Editor(crate::protocol::EditorCommand::Find)
+            CoreCommand::Editor(crate::protocol::EditorCommand::Find) | CoreCommand::MarkdownStats
         )
     {
         return DispatchResponse::failure(
             id,
             CoreError::new(
                 ErrorCode::NotSupported,
-                "Chunked documents only support editor search",
+                "Chunked documents only support editor search and markdown stats",
             )
             .with_details("unsupported_document_command"),
         );
@@ -743,6 +743,21 @@ fn dispatch(
                 Err(error) => CoreResponse::failure(id, error),
             }
         }
+        CoreCommand::MarkdownToc => {
+            let projection = serde_json::from_value::<MarkdownTocRequest>(parsed.payload)
+                .map_err(|error| {
+                    CoreError::new(ErrorCode::InvalidRequest, "Invalid Markdown TOC request")
+                        .with_details(error.to_string())
+                })
+                .and_then(crate::project::project_toc);
+            match projection {
+                Ok(toc) => CoreResponse::success(
+                    id,
+                    serde_json::to_value(toc).expect("Markdown TOC response should encode"),
+                ),
+                Err(error) => CoreResponse::failure(id, error),
+            }
+        }
         CoreCommand::MarkdownResolveReference => {
             match serde_json::from_value::<MarkdownReferenceRequest>(parsed.payload).map_err(
                 |error| {
@@ -761,6 +776,13 @@ fn dispatch(
                 Err(error) => CoreResponse::failure(id, error),
             }
         }
+        CoreCommand::MarkdownStats => match dispatch_markdown_stats(parsed.payload, document) {
+            Ok(stats) => CoreResponse::success(
+                id,
+                serde_json::to_value(stats).expect("Markdown stats response should encode"),
+            ),
+            Err(error) => CoreResponse::failure(id, error),
+        },
         CoreCommand::HtmlPreviewSite => {
             let site = serde_json::from_value::<HtmlPreviewSiteRequest>(parsed.payload)
                 .map_err(|error| {
@@ -962,6 +984,69 @@ fn has_remote_workspace_adapter(command: &str) -> bool {
                 | "runConfig.selectContextConfiguration"
                 | "toolchains.resolveRemote"
         )
+}
+
+/// Chunk size used when streaming an immutable host document into `MarkdownStatsScanner`.
+const MARKDOWN_STATS_CHUNK_BYTES: usize = 64 * 1024;
+/// Upper bound on streamed source length to keep accidental multi-gigabyte reads bounded.
+const MARKDOWN_STATS_MAX_SOURCE_BYTES: usize = 256 * 1024 * 1024;
+
+fn dispatch_markdown_stats(
+    payload: serde_json::Value,
+    document: Option<Document<'_>>,
+) -> Result<project::MarkdownStats, CoreError> {
+    let mut scanner = project::MarkdownStatsScanner::new();
+    match document {
+        Some(Document::Chunks(source)) => {
+            let total = source.len();
+            if total > MARKDOWN_STATS_MAX_SOURCE_BYTES {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidRequest,
+                    "Markdown stats source exceeds maximum supported size",
+                )
+                .with_details("source_too_large"));
+            }
+            let mut buf = vec![0u8; MARKDOWN_STATS_CHUNK_BYTES.min(total.max(1))];
+            let mut offset = 0usize;
+            while offset < total {
+                lithe_protocol::cancellation::check()?;
+                let want = (total - offset).min(buf.len());
+                let read = source.read(offset, &mut buf[..want]);
+                if read == 0 {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidRequest,
+                        "Markdown stats source became unavailable while reading",
+                    )
+                    .with_details("source_unavailable"));
+                }
+                scanner.feed_bytes(&buf[..read]);
+                offset += read;
+            }
+            lithe_protocol::cancellation::check()?;
+            Ok(scanner.finish())
+        }
+        Some(Document::Text(text)) => {
+            for chunk in text.as_bytes().chunks(MARKDOWN_STATS_CHUNK_BYTES) {
+                lithe_protocol::cancellation::check()?;
+                scanner.feed_bytes(chunk);
+            }
+            lithe_protocol::cancellation::check()?;
+            Ok(scanner.finish())
+        }
+        None => {
+            let request =
+                serde_json::from_value::<MarkdownStatsRequest>(payload).map_err(|error| {
+                    CoreError::new(ErrorCode::InvalidRequest, "Invalid Markdown stats request")
+                        .with_details(error.to_string())
+                })?;
+            for chunk in request.source.as_bytes().chunks(MARKDOWN_STATS_CHUNK_BYTES) {
+                lithe_protocol::cancellation::check()?;
+                scanner.feed_bytes(chunk);
+            }
+            lithe_protocol::cancellation::check()?;
+            Ok(scanner.finish())
+        }
+    }
 }
 
 fn vcs_detect_roots(payload: serde_json::Value) -> Result<serde_json::Value, CoreError> {
