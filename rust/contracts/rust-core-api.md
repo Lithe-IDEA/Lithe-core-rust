@@ -2875,6 +2875,9 @@ symlinks escaping the hooks directory are rejected with `invalid_request`.
 `git.write` (`commit`, `push`, `pushUpdate`) and `git.workspaceCommitPrepare`
 optionally accept `noVerify: true` to pass `--no-verify` to Git; other
 `git.write` operations reject `noVerify: true` with `invalid_request`.
+`git.workspaceCommitPrepare` records `noVerify: true` in `session.plan` (omitted
+when false) so `git.workspaceCommitStep` forwards it to both commit and push
+steps.
 
 `git.conflictVersions` accepts `{root, path}` with a repository-relative `/`
 path and returns `{base?, ours?, theirs?}`: the texts of index stages 1, 2 and
