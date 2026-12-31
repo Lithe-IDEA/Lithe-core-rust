@@ -1046,6 +1046,8 @@ pub enum GitCommand {
     HistoryLocate,
     /// Cleans and validates a new branch name in loaded references (`git.branchNamePreview`).
     BranchNamePreview,
+    /// Evaluates branch protection rules against candidate branch names (`git.branchProtectionCheck`).
+    BranchProtectionCheck,
     /// Assigns palette slots to a page of ordered repository identities.
     RepositoryColorAssignments,
     /// Chooses the workspace repositories a view acts on (`git.workspaceRepositorySelection`).
@@ -1970,6 +1972,7 @@ impl CoreCommand {
             "git.changedFileGroups" => Some(Self::Git(GitCommand::ChangedFileGroups)),
             "git.worktreeCreationPreview" => Some(Self::Git(GitCommand::WorktreeCreationPreview)),
             "git.pushPreview" => Some(Self::Git(GitCommand::PushPreview)),
+            "git.branchProtectionCheck" => Some(Self::Git(GitCommand::BranchProtectionCheck)),
             "git.workspacePushPreview" => Some(Self::Git(GitCommand::WorkspacePushPreview)),
             "git.commit" => Some(Self::Git(GitCommand::Commit)),
             "git.commitFiles" => Some(Self::Git(GitCommand::CommitFiles)),
@@ -2250,6 +2253,10 @@ mod tests {
         assert!(matches!(
             CoreCommand::parse("git.pushPreview"),
             Some(CoreCommand::Git(GitCommand::PushPreview))
+        ));
+        assert!(matches!(
+            CoreCommand::parse("git.branchProtectionCheck"),
+            Some(CoreCommand::Git(GitCommand::BranchProtectionCheck))
         ));
         assert!(matches!(
             CoreCommand::parse("git.workspacePushPreview"),

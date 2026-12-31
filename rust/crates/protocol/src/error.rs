@@ -43,6 +43,11 @@ pub enum ErrorCode {
     /// `operationError.code` of a failed response, together with a structured
     /// `pushRejection` that says why.
     GitPushRejected,
+    /// A branch protection rule blocked a `git.write` operation (`push`,
+    /// `pushUpdate`, `publishBranch`, `deleteBranch`, or `deleteRemoteBranch`).
+    /// Reported as `operationError.code` of a failed response, together with a
+    /// structured `branchProtection` violation describing the matched rules.
+    GitBranchProtected,
     /// A `git.write` worktree mutation (`removeWorktree`, `lockWorktree`,
     /// `unlockWorktree`) names a path that is not a registered worktree of the
     /// repository, so the caller's worktree list is out of date.

@@ -810,6 +810,9 @@ pub(super) fn dispatch(
                 Err(error) => CoreResponse::failure(id, error),
             }
         }
+        GitCommand::BranchProtectionCheck => {
+            plugin_response(id, payload, lithe_git::branch_protection_check_command)
+        }
         GitCommand::PushPreview => {
             match serde_json::from_value::<GitPushPreviewRequest>(payload)
                 .map_err(|error| {

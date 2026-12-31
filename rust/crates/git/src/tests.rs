@@ -572,6 +572,7 @@ fn traced_response_uses_the_final_invocation_for_compatibility_fields() {
         operation_error: None,
         stash_restore: None,
         push_rejection: None,
+        branch_protection: None,
         push_update: None,
         tag_deletion: None,
         branch_deletion: None,
@@ -682,6 +683,7 @@ fn command_response_matches_shared_fixture() {
         operation_error: None,
         stash_restore: None,
         push_rejection: None,
+        branch_protection: None,
         push_update: None,
         tag_deletion: None,
         branch_deletion: None,
@@ -928,6 +930,7 @@ fn push_preview_response_matches_shared_fixture() {
             decorations: "HEAD -> feature/core".into(),
         }],
         has_more: false,
+        branch_protection: None,
     };
 
     assert_eq!(
@@ -973,6 +976,7 @@ fn command_error_response_matches_shared_fixture() {
         )),
         stash_restore: None,
         push_rejection: None,
+        branch_protection: None,
         push_update: None,
         tag_deletion: None,
         branch_deletion: None,

@@ -161,6 +161,10 @@ pub struct GitCommandResponse {
     /// `operationError` with code `git_push_rejected`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push_rejection: Option<crate::contracts::GitPushRejectionResponse>,
+    /// Present when a branch protection rule blocked a `git.write` operation,
+    /// beside an `operationError` with code `git_branch_protected`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_protection: Option<BranchProtectionViolation>,
     /// Present when a `pushUpdate` pushed or stopped on conflicts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push_update: Option<crate::contracts::GitPushUpdateResponse>,
@@ -412,6 +416,9 @@ pub struct GitWriteRequest {
     /// Mandatory immutable preview for undo, reword, squash, and drop.
     #[serde(default)]
     pub expected_state: Option<GitHistoryRewriteExpectation>,
+    /// Branch protection rules enforced across push and branch deletion writes.
+    #[serde(default)]
+    pub branch_protection_rules: Vec<BranchProtectionRule>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -434,6 +441,9 @@ pub struct GitPushPreviewRequest {
     /// Ignored when the branch is not divergent.
     #[serde(default)]
     pub push_target: Option<PushTargetChoiceRequest>,
+    /// Branch protection rules evaluated against the resolved remote branch.
+    #[serde(default)]
+    pub branch_protection_rules: Vec<BranchProtectionRule>,
 }
 
 #[derive(Debug, Deserialize)]
