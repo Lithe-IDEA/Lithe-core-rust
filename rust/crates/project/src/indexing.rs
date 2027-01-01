@@ -1900,6 +1900,40 @@ mod tests {
             ["src/Included.txt"],
             "Browsing must not add candidates"
         );
+        // Turning off `includeExcluded` hides manually excluded folders while keeping
+        // `includeHidden` independent for metadata such as `.lithe`.
+        fs::create_dir_all(workspace.0.join(".lithe")).unwrap();
+        fs::write(workspace.0.join(".lithe/settings.json"), "{}").unwrap();
+        let hidden_only = files::list_directories(
+            serde_json::from_value(json!({
+                "root": workspace.0,
+                "paths": ["", "ignored", ".lithe"],
+                "includeExcluded": false,
+                "includeHidden": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let listed_paths: Vec<&str> = hidden_only
+            .directories
+            .iter()
+            .map(|dir| dir.path.as_str())
+            .collect();
+        assert_eq!(listed_paths, ["", ".lithe"]);
+        assert!(!hidden_only.directories[0]
+            .children
+            .iter()
+            .any(|node| node.name == "ignored"));
+        let lithe_dir = hidden_only.directories[0]
+            .children
+            .iter()
+            .find(|node| node.name == ".lithe")
+            .expect("includeHidden should show .lithe when includeExcluded is false");
+        assert!(lithe_dir.hidden);
+        assert!(hidden_only.directories[1]
+            .children
+            .iter()
+            .any(|node| node.name == "settings.json" && node.hidden));
     }
 
     #[test]

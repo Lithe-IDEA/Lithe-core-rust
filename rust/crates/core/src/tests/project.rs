@@ -541,7 +541,17 @@ fn list_directories_returns_one_visible_level_per_requested_directory() {
         .iter()
         .map(|directory| directory["path"].as_str().unwrap_or_default())
         .collect::<Vec<_>>();
-    assert_eq!(paths, ["", "src", ".claude/worktrees"]);
+    assert_eq!(
+        paths,
+        [
+            "",
+            "src",
+            ".claude/worktrees",
+            ".worktrees",
+            ".claude/worktrees/agent",
+            ".claude/worktrees/agent/src"
+        ]
+    );
     let names = |index: usize| {
         directories[index]["children"]
             .as_array()
@@ -560,10 +570,12 @@ fn list_directories_returns_one_visible_level_per_requested_directory() {
         names(0),
         [
             (".claude".to_string(), true),
+            (".worktrees".to_string(), true),
             ("src".to_string(), true),
             ("vendor".to_string(), true)
         ]
     );
+    assert_eq!(directories[0]["children"][1]["autoExcluded"], true);
     assert_eq!(
         names(1),
         [
@@ -571,11 +583,71 @@ fn list_directories_returns_one_visible_level_per_requested_directory() {
             ("src/App.txt".to_string(), false)
         ]
     );
-    assert!(names(2).is_empty());
+    assert_eq!(names(2), [(".claude/worktrees/agent".to_string(), true)]);
+    assert_eq!(directories[2]["children"][0]["nestedWorktree"], true);
+    assert_eq!(directories[2]["children"][0]["autoExcluded"], true);
     assert_eq!(
         directories[2]["nestedWorktrees"],
         serde_json::json!([".claude/worktrees/agent"])
     );
+    assert_eq!(names(3), [(".worktrees/feature".to_string(), true)]);
+    // Inside the expanded nested worktree, `.git` pointer stays hidden by default.
+    assert_eq!(
+        names(4),
+        [(".claude/worktrees/agent/src".to_string(), true)]
+    );
+    assert_eq!(
+        names(5),
+        [(".claude/worktrees/agent/src/App.txt".to_string(), false)]
+    );
+
+    // Setting `includeExcluded: false` omits `.worktrees` and nested worktrees.
+    let without_excluded = core_data(
+        "list-directories-no-excluded",
+        "workspace.listDirectories",
+        serde_json::json!({
+            "root": root,
+            "paths": ["", "src/", ".claude/worktrees", ".worktrees",
+                      ".claude/worktrees/agent", ".claude/worktrees/agent/src"],
+            "includeExcluded": false
+        }),
+    );
+    let no_excluded_paths: Vec<&str> = without_excluded["directories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|directory| directory["path"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(no_excluded_paths, ["", "src", ".claude/worktrees"]);
+    assert!(without_excluded["directories"][2]["children"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // Setting `includeHidden: true` reveals `.git` metadata (including the nested `.git` pointer).
+    let with_hidden = core_data(
+        "list-directories-hidden",
+        "workspace.listDirectories",
+        serde_json::json!({
+            "root": root,
+            "paths": ["", ".claude/worktrees/agent"],
+            "includeHidden": true
+        }),
+    );
+    let root_git = with_hidden["directories"][0]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|child| child["name"] == ".git")
+        .expect("root .git should appear when includeHidden is true");
+    assert_eq!(root_git["hidden"], true);
+    let agent_git = with_hidden["directories"][1]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|child| child["name"] == ".git")
+        .expect("nested worktree .git pointer should appear when includeHidden is true");
+    assert_eq!(agent_git["hidden"], true);
     fs::remove_dir_all(root).expect("temporary fixture should be removable");
 }
 
@@ -754,21 +826,59 @@ fn workspace_snapshot_skips_hidden_folders_and_files_at_any_depth() {
     assert_eq!(sorted(&full), expected);
     assert_eq!(sorted(&files_only), expected);
 
-    // The project tree lists directories through the same rules, so the hidden
-    // folders must not appear one level at a time either.
+    // The project tree hides `.DS_Store` by default while showing `.worktree` and
+    // `.worktrees` as auto-excluded directories; `includeExcluded: false` omits them,
+    // and `includeHidden: true` reveals `.DS_Store` marked hidden.
     let listing = core_data(
         "list-hidden",
         "workspace.listDirectories",
         serde_json::json!({"root": root, "paths": ["", "app", "service"]}),
     );
     let listed = listing.to_string();
+    assert!(!listed.contains(".DS_Store\""), "{listed}");
+    assert!(listed.contains("main.py"), "{listed}");
+    for auto_dir in [".worktree", ".worktrees"] {
+        let entry = listing["directories"][0]["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|child| child["name"] == auto_dir)
+            .unwrap_or_else(|| panic!("{auto_dir} should be browsable by default: {listed}"));
+        assert_eq!(entry["autoExcluded"], true);
+    }
+    let without_excluded = core_data(
+        "list-hidden-no-excluded",
+        "workspace.listDirectories",
+        serde_json::json!({
+            "root": root,
+            "paths": ["", "app", "service"],
+            "includeExcluded": false
+        }),
+    )
+    .to_string();
     for hidden in ["\".worktrees\"", "\".worktree\"", ".DS_Store\""] {
         assert!(
-            !listed.contains(hidden),
-            "{hidden} must stay hidden: {listed}"
+            !without_excluded.contains(hidden),
+            "{hidden} must stay omitted when includeExcluded is false: {without_excluded}"
         );
     }
-    assert!(listed.contains("main.py"), "{listed}");
+    let with_hidden = core_data(
+        "list-hidden-show-hidden",
+        "workspace.listDirectories",
+        serde_json::json!({
+            "root": root,
+            "paths": ["app"],
+            "includeHidden": true,
+            "includeExcluded": false
+        }),
+    );
+    let ds_store = with_hidden["directories"][0]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|child| child["name"] == ".DS_Store")
+        .expect("includeHidden should show .DS_Store even when includeExcluded is false");
+    assert_eq!(ds_store["hidden"], true);
 
     // File watchers use the same boundary, so churn in hidden folders raises no refresh.
     assert!(!crate::project::files::is_workspace_event_relevant(

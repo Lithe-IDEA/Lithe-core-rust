@@ -175,6 +175,26 @@
         "entries": {},
         "manualExcludedDirectories": ["gen", "vendor"]
       }
+    },
+    {
+      "id": "auto-excluded-and-nested-worktree-presentation",
+      "request": {
+        "rules": {},
+        "gitExcluded": [".claude/worktrees"],
+        "autoExcluded": ["target", ".claude/worktrees/agent"],
+        "nestedWorktrees": [".claude/worktrees/agent"],
+        "paths": ["target", "target/debug", ".claude/worktrees", ".claude/worktrees/agent", ".claude/worktrees/agent/src"]
+      },
+      "response": {
+        "entries": {
+          "target": {"role": "excluded", "source": "auto", "icon": "excluded", "color": "#e09b3d", "bgColor": "#e09b3d", "tintText": false, "tag": "excluded", "excluded": true, "readOnlyHint": false},
+          "target/debug": {"role": "plain", "source": "inherited", "icon": "folder", "tintText": false, "excluded": true, "readOnlyHint": false},
+          ".claude/worktrees": {"role": "excluded", "source": "vcs", "icon": "excluded", "color": "#e09b3d", "bgColor": "#e09b3d", "tintText": false, "tag": "excluded", "excluded": true, "readOnlyHint": false},
+          ".claude/worktrees/agent": {"role": "worktree", "source": "worktree", "icon": "worktree", "color": "#e09b3d", "bgColor": "#e09b3d", "tintText": false, "tag": "worktree", "excluded": true, "readOnlyHint": false},
+          ".claude/worktrees/agent/src": {"role": "plain", "source": "inherited", "icon": "folder", "tintText": false, "excluded": true, "readOnlyHint": false}
+        },
+        "manualExcludedDirectories": []
+      }
     }
   ],
   "invalid": [

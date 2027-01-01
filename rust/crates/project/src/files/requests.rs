@@ -47,6 +47,19 @@ pub struct DirectoryListingRequest {
     /// Hidden-path globs; `!` lines turn default hidden folders back on.
     #[serde(default)]
     pub hidden_file_patterns: Vec<String>,
+    /// Include metadata-hidden files and directories (such as `.git`, `.lithe`, `.DS_Store`,
+    /// plugin VCS metadata, and caller-supplied hidden rules) in the listing.
+    #[serde(default)]
+    pub include_hidden: bool,
+    /// Include excluded directories (manual/custom-type/Git exclusions, plugin-declared
+    /// generated directories, `.worktree`/`.worktrees`, and nested linked Git worktrees).
+    /// Defaults to `true` so excluded folders stay browsable in the project tree unless hidden.
+    #[serde(default = "default_include_excluded")]
+    pub include_excluded: bool,
+}
+
+fn default_include_excluded() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

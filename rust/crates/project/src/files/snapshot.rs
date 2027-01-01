@@ -47,6 +47,9 @@ pub(crate) fn scan_snapshot(
             name: node_name(&root),
             is_directory: true,
             children: None,
+            hidden: false,
+            auto_excluded: false,
+            nested_worktree: false,
         }
     };
     if let Some(policy) = indexing_policy {
@@ -63,23 +66,32 @@ pub(crate) fn scan_snapshot(
 /// Lists the visible children of each requested directory, one level deep.
 ///
 /// The project tree loads directories as they are expanded, so a workspace
-/// with many files no longer builds a node for each of them up front. Paths
-/// that no longer exist, are hidden, or lie inside a nested linked worktree
-/// are left out of the response instead of failing the whole request, because
-/// a directory can disappear between the host's expand and this call.
+/// with many files no longer builds a node for each of them up front. By
+/// default only metadata-hidden paths (such as `.git`, `.lithe`, `.DS_Store`,
+/// plugin VCS metadata, and caller-supplied hidden rules) are omitted;
+/// excluded directories, plugin-declared generated directories, worktree
+/// containers and nested linked worktrees remain browsable unless
+/// `includeExcluded` is `false`. Missing paths or paths disallowed by the
+/// active options are left out of the response instead of failing the whole
+/// request, because a directory can disappear between the host's expand and
+/// this call.
 pub fn list_directories(
     request: DirectoryListingRequest,
 ) -> Result<DirectoryListingResponse, CoreError> {
     let root = existing_root(&request.root)?;
-    let rules = VisibilityRules::new(request.hidden_directory_names, request.hidden_file_patterns)
-        .with_search_visibility(false, true, &[]);
+    let rules =
+        VisibilityRules::for_tree(request.hidden_directory_names, request.hidden_file_patterns);
+    let options = TreeListingOptions {
+        include_hidden: request.include_hidden,
+        include_excluded: request.include_excluded,
+    };
     let mut directories = Vec::new();
     for relative in request.paths {
         lithe_protocol::cancellation::check()?;
-        let Some(directory) = listable_directory(&root, &relative, &rules) else {
+        let Some(directory) = listable_directory(&root, &relative, &rules, options) else {
             continue;
         };
-        let listing = match visible_children(&directory, &root, &rules, ChildOrder::Tree) {
+        let listing = match tree_visible_children(&directory, &root, &rules, options) {
             Ok(listing) => listing,
             Err(error)
                 if matches!(
@@ -96,19 +108,23 @@ pub fn list_directories(
         let children = listing
             .children
             .into_iter()
-            .map(|(path, is_directory)| WorkspaceNode {
-                path: relative_path(&path, &root),
-                name: node_name(&path),
-                is_directory,
+            .map(|child| WorkspaceNode {
+                path: relative_path(&child.path, &root),
+                name: node_name(&child.path),
+                is_directory: child.is_directory,
                 children: if !request.defer_empty_check
-                    && is_directory
-                    && !crate::indexing::is_excluded(&root, &path, true).unwrap_or(true)
-                    && directory_is_visibly_empty(&path, &root, &rules)
+                    && child.is_directory
+                    && !child.auto_excluded
+                    && !crate::indexing::is_excluded(&root, &child.path, true).unwrap_or(true)
+                    && tree_directory_is_visibly_empty(&child.path, &root, &rules, options)
                 {
                     Some(Vec::new())
                 } else {
                     None
                 },
+                hidden: child.hidden,
+                auto_excluded: child.auto_excluded,
+                nested_worktree: child.nested_worktree,
             })
             .collect();
         directories.push(DirectoryListing {
@@ -125,8 +141,13 @@ pub fn list_directories(
     Ok(DirectoryListingResponse { directories })
 }
 
-/// Resolves internal aliases without leaving the root, bypassing exclusions or entering cycles.
-fn listable_directory(root: &Path, relative: &str, rules: &VisibilityRules) -> Option<PathBuf> {
+/// Resolves internal aliases without leaving the root, bypassing active tree filters or entering cycles.
+fn listable_directory(
+    root: &Path,
+    relative: &str,
+    rules: &VisibilityRules,
+    options: TreeListingOptions,
+) -> Option<PathBuf> {
     if relative.is_empty() {
         return Some(root.to_path_buf());
     }
@@ -144,22 +165,24 @@ fn listable_directory(root: &Path, relative: &str, rules: &VisibilityRules) -> O
             .ok()?
             .filter_map(Result::ok)
             .find(|entry| entry.file_name() == component)?;
-        visible_child(
+        let child = tree_visible_child(
             entry,
             root,
             rules,
+            options,
             &mut Vec::new(),
             fs::canonicalize(&current).ok()? != current,
         )?;
+        if !child.is_directory {
+            return None;
+        }
         current.push(component);
         let metadata = fs::metadata(&current).ok()?;
-        if !metadata.is_dir() || rules.is_hidden(&relative_path(&current, root), true) {
+        if !metadata.is_dir() {
             return None;
         }
     }
-    let nested =
-        is_inside_nested_linked_worktree(root, relative) || is_nested_linked_worktree(&current);
-    (!nested).then_some(current)
+    Some(current)
 }
 
 fn scan_node(
@@ -184,6 +207,9 @@ fn scan_node(
             name,
             is_directory: metadata.is_dir(),
             children: None,
+            hidden: false,
+            auto_excluded: false,
+            nested_worktree: false,
         });
     }
     if !metadata.is_dir() {
@@ -193,10 +219,13 @@ fn scan_node(
             name,
             is_directory: false,
             children: None,
+            hidden: false,
+            auto_excluded: false,
+            nested_worktree: false,
         });
     }
 
-    let listing = visible_children(path, root, rules, ChildOrder::Traversal)?;
+    let listing = visible_children(path, root, rules)?;
     nested_worktrees.extend(
         listing
             .nested_worktrees
@@ -236,6 +265,9 @@ fn scan_node(
         name,
         is_directory: true,
         children: Some(visible_children),
+        hidden: false,
+        auto_excluded: false,
+        nested_worktree: false,
     })
 }
 
@@ -252,7 +284,7 @@ fn collect_snapshot_files(
     if rules.is_delegated(path) || crate::indexing::is_excluded(root, path, true)? {
         return Ok(());
     }
-    let listing = visible_children(path, root, rules, ChildOrder::Traversal)?;
+    let listing = visible_children(path, root, rules)?;
     nested_worktrees.extend(
         listing
             .nested_worktrees

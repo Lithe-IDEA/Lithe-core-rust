@@ -1,5 +1,5 @@
 {
-  "directories": ["empty", "hidden-only/.worktrees", "parent/child"],
+  "directories": ["empty", "hidden-only/.git", "parent/child"],
   "request": {"paths": ["", "hidden-only", "parent"], "deferEmptyCheck": true},
   "directoriesExpected": [
     {
