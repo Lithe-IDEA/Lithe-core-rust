@@ -1,7 +1,7 @@
 //! Incremental workspace search indexing with exact final-content matching.
 
 use crate::files::{
-    is_inside_nested_linked_worktree, relative_path, visible_children, ChildOrder, VisibilityRules,
+    is_inside_nested_linked_worktree, relative_path, visible_children, VisibilityRules,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use lithe_workspace::{self as workspace, fs};
@@ -558,7 +558,7 @@ fn collect_files(
             return Ok(());
         }
     }
-    let children = match visible_children(path, root, rules, ChildOrder::Traversal) {
+    let children = match visible_children(path, root, rules) {
         Ok(listing) => listing.children,
         Err(error)
             if path != root

@@ -34,6 +34,22 @@ impl VisibilityRules {
         }
     }
 
+    /// Builds project-tree browsing rules: only metadata folders (`.git`, `.lithe/**`,
+    /// `.DS_Store`, plugin VCS metadata) and caller-supplied hidden rules are treated as hidden;
+    /// plugin-declared generated directories and worktree containers stay browsable as
+    /// automatically excluded directories.
+    pub fn for_tree(hidden_directories: Vec<String>, hidden_files: Vec<String>) -> Self {
+        let rules = shared_visibility::VisibilityRules::for_tree(hidden_directories, hidden_files);
+        Self {
+            hidden_directories: rules.hidden_directories,
+            hidden_file_patterns: rules.hidden_file_patterns,
+            delegated_roots: Vec::new(),
+            max_file_bytes: MAX_SEARCH_FILE_SIZE,
+            include_ignored: false,
+            follow_symlinks: true,
+        }
+    }
+
     /// Adds search-only budgets without changing project-tree visibility.
     pub(crate) fn with_search_options(
         mut self,
@@ -106,23 +122,10 @@ impl VisibilityRules {
     }
 }
 
-/// How `visible_children` orders the siblings it returns. Directories always come first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChildOrder {
-    /// The rows the project tree displays: IDEA's natural file-name order, where digit
-    /// runs compare by value (see `lithe_core_rules::file_names`).
-    Tree,
-    /// The sequence behind flat file lists and the search index: lowercased names in
-    /// byte order. Consumers that keep only the first N entries of that sequence, such
-    /// as Windows Quick Open (the first 100 matches of the snapshot list), depend on it,
-    /// so a display-order change must not reorder it.
-    Traversal,
-}
-
-/// Visible children of one directory in the requested order, plus the nested linked
+/// Visible children of one directory in traversal order, plus the nested linked
 /// worktrees that were left out of it.
 pub(crate) struct VisibleDirectory {
-    /// Child paths and whether each is a directory, sorted by the requested `ChildOrder`.
+    /// Child paths and whether each is a directory, directories first then lowercased byte order.
     pub(crate) children: Vec<(PathBuf, bool)>,
     pub(crate) nested_worktrees: Vec<PathBuf>,
 }
@@ -134,12 +137,12 @@ thread_local! {
 }
 
 /// Lists the children that workspace scans descend into. Snapshot and search
-/// share this so the tree, the file list, and the index always agree.
+/// share this so the file list and search index always agree, using lowercased
+/// byte order (consumers that keep only the first N entries rely on it).
 pub(crate) fn visible_children(
     path: &Path,
     root: &Path,
     rules: &VisibilityRules,
-    order: ChildOrder,
 ) -> Result<VisibleDirectory, CoreError> {
     #[cfg(any(test, feature = "test-support"))]
     DIRECTORY_VISITS.with_borrow_mut(|visits| {
@@ -155,37 +158,23 @@ pub(crate) fn visible_children(
         .filter_map(Result::ok)
         .filter_map(|entry| visible_child(entry, root, rules, &mut nested_worktrees, linked_parent))
         .collect::<Vec<_>>();
-    match order {
-        // Siblings follow IDEA's Project view: directories first, then natural file-name
-        // order, so `v0.1.4.md` precedes `v0.1.12.md`.
-        ChildOrder::Tree => children.sort_by_cached_key(|(path, is_directory)| {
-            (
-                std::cmp::Reverse(*is_directory),
-                FileNameKey::new(
-                    path.file_name()
+    children.sort_by(|left, right| {
+        right.1.cmp(&left.1).then_with(|| {
+            left.0
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default()
+                .to_lowercase()
+                .cmp(
+                    &right
+                        .0
+                        .file_name()
                         .and_then(|value| value.to_str())
-                        .unwrap_or_default(),
-                ),
-            )
-        }),
-        ChildOrder::Traversal => children.sort_by(|left, right| {
-            right.1.cmp(&left.1).then_with(|| {
-                left.0
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or_default()
-                    .to_lowercase()
-                    .cmp(
-                        &right
-                            .0
-                            .file_name()
-                            .and_then(|value| value.to_str())
-                            .unwrap_or_default()
-                            .to_lowercase(),
-                    )
-            })
-        }),
-    }
+                        .unwrap_or_default()
+                        .to_lowercase(),
+                )
+        })
+    });
     nested_worktrees.sort();
     Ok(VisibleDirectory {
         children,
@@ -193,24 +182,211 @@ pub(crate) fn visible_children(
     })
 }
 
-/// Checks only until the first visible entry; unreadable directories remain expandable.
-pub(crate) fn directory_is_visibly_empty(
+/// Options that control which entries `workspace.listDirectories` includes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TreeListingOptions {
+    /// Include metadata-hidden files and directories (such as `.git`, `.lithe`, `.DS_Store`,
+    /// plugin VCS metadata, and caller-supplied hidden rules).
+    pub(crate) include_hidden: bool,
+    /// Include excluded directories (manual/custom-type/Git exclusions, plugin-declared
+    /// generated directories, `.worktree`/`.worktrees`, and nested linked Git worktrees).
+    pub(crate) include_excluded: bool,
+}
+
+/// One child entry returned by project-tree directory listing.
+#[derive(Debug, Clone)]
+pub(crate) struct TreeChild {
+    /// Full path on disk (or remote virtual root).
+    pub(crate) path: PathBuf,
+    /// Whether this entry is a directory.
+    pub(crate) is_directory: bool,
+    /// Whether this entry is metadata-hidden and shown only because `include_hidden` is true.
+    pub(crate) hidden: bool,
+    /// Whether this directory is automatically excluded from workspace indexing.
+    pub(crate) auto_excluded: bool,
+    /// Whether this directory is a linked Git worktree checked out inside its own repository.
+    pub(crate) nested_worktree: bool,
+}
+
+/// Children of one directory for `workspace.listDirectories`, plus the nested linked worktrees
+/// directly inside it.
+pub(crate) struct TreeDirectory {
+    /// Child entries sorted in natural project-tree order (directories first, then FileNameKey).
+    pub(crate) children: Vec<TreeChild>,
+    /// Nested linked Git worktrees directly inside this directory.
+    pub(crate) nested_worktrees: Vec<PathBuf>,
+}
+
+/// Lists the children of `path` for the project tree according to `tree_rules` and `options`.
+pub(crate) fn tree_visible_children(
     path: &Path,
     root: &Path,
-    rules: &VisibilityRules,
+    tree_rules: &VisibilityRules,
+    options: TreeListingOptions,
+) -> Result<TreeDirectory, CoreError> {
+    #[cfg(any(test, feature = "test-support"))]
+    DIRECTORY_VISITS.with_borrow_mut(|visits| {
+        if let Some(visits) = visits {
+            visits.push(path.to_path_buf());
+        }
+    });
+    let mut nested_worktrees = Vec::new();
+    let linked_parent = tree_rules.follow_symlinks
+        && fs::canonicalize(path).is_ok_and(|canonical| canonical != path);
+    let mut children = fs::read_dir(path)
+        .map_err(CoreError::from)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            tree_visible_child(
+                entry,
+                root,
+                tree_rules,
+                options,
+                &mut nested_worktrees,
+                linked_parent,
+            )
+        })
+        .collect::<Vec<_>>();
+    children.sort_by_cached_key(|child| {
+        (
+            std::cmp::Reverse(child.is_directory),
+            FileNameKey::new(
+                child
+                    .path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or_default(),
+            ),
+        )
+    });
+    nested_worktrees.sort();
+    Ok(TreeDirectory {
+        children,
+        nested_worktrees,
+    })
+}
+
+/// Checks only until the first visible tree entry; unreadable directories remain expandable.
+pub(crate) fn tree_directory_is_visibly_empty(
+    path: &Path,
+    root: &Path,
+    tree_rules: &VisibilityRules,
+    options: TreeListingOptions,
 ) -> bool {
-    let linked_parent =
-        rules.follow_symlinks && fs::canonicalize(path).is_ok_and(|canonical| canonical != path);
+    let linked_parent = tree_rules.follow_symlinks
+        && fs::canonicalize(path).is_ok_and(|canonical| canonical != path);
     let Ok(mut entries) = fs::read_dir(path) else {
         return false;
     };
     !entries.any(|entry| match entry {
-        Ok(entry) => visible_child(entry, root, rules, &mut Vec::new(), linked_parent).is_some(),
+        Ok(entry) => tree_visible_child(
+            entry,
+            root,
+            tree_rules,
+            options,
+            &mut Vec::new(),
+            linked_parent,
+        )
+        .is_some(),
         Err(_) => true,
     })
 }
 
-/// Applies the same visibility boundary to full listings and leaf probes.
+/// Applies project-tree visibility and exclusion filters to one directory entry.
+pub(super) fn tree_visible_child(
+    entry: fs::DirEntry,
+    root: &Path,
+    tree_rules: &VisibilityRules,
+    options: TreeListingOptions,
+    nested_worktrees: &mut Vec<PathBuf>,
+    linked_parent: bool,
+) -> Option<TreeChild> {
+    let child_path = entry.path();
+    let file_type = entry.file_type().ok()?;
+    let mut target_hidden = false;
+    let mut target_excluded = false;
+    let (is_directory, worktree_target) = if file_type.is_symlink() || linked_parent {
+        if !tree_rules.follow_symlinks {
+            return None;
+        }
+        let target = fs::canonicalize(&child_path).ok()?;
+        let metadata = fs::metadata(&target).ok()?;
+        if !target.starts_with(root) || tree_rules.is_delegated(&target) {
+            return None;
+        }
+        let target_rel = relative_path(&target, root);
+        target_hidden = tree_rules.is_hidden(&target_rel, metadata.is_dir());
+        if target_hidden && !options.include_hidden {
+            return None;
+        }
+        // Internal symlink aliases never bypass canonical indexing exclusions.
+        let target_policy_excluded = crate::indexing::context(root)
+            .map(|policy| {
+                policy.search_reason(&target_rel, metadata.is_dir(), tree_rules.include_ignored)
+            })
+            .transpose()
+            .ok()?
+            .flatten()
+            .is_some();
+        if target_policy_excluded {
+            return None;
+        }
+        target_excluded =
+            metadata.is_dir() && target_rel.split('/').any(is_tree_auto_excluded_name);
+        if !options.include_excluded && target_excluded {
+            return None;
+        }
+        if metadata.is_dir() {
+            // Keep aliases in results, but never descend back into a canonical ancestor.
+            let mut ancestor = child_path.parent();
+            while let Some(parent) = ancestor.filter(|parent| parent.starts_with(root)) {
+                if fs::canonicalize(parent).ok()? == target {
+                    return None;
+                }
+                ancestor = parent.parent();
+            }
+        }
+        (metadata.is_dir(), Some(target))
+    } else {
+        (file_type.is_dir(), None)
+    };
+
+    let rel = relative_path(&child_path, root);
+    let hidden = target_hidden || tree_rules.is_hidden(&rel, is_directory);
+    if hidden && !options.include_hidden {
+        return None;
+    }
+
+    let check_path = worktree_target.as_deref().unwrap_or(&child_path);
+    let nested_worktree = is_directory && is_nested_linked_worktree(check_path);
+    if nested_worktree {
+        nested_worktrees.push(child_path.clone());
+    }
+    let name = child_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    let auto_excluded =
+        is_directory && (nested_worktree || is_tree_auto_excluded_name(name) || target_excluded);
+
+    if !options.include_excluded && is_directory {
+        let policy_excluded =
+            crate::indexing::is_excluded(root, &child_path, true).unwrap_or(false);
+        if auto_excluded || policy_excluded {
+            return None;
+        }
+    }
+
+    Some(TreeChild {
+        path: child_path,
+        is_directory,
+        hidden,
+        auto_excluded,
+        nested_worktree,
+    })
+}
+
+/// Applies the scan visibility boundary to snapshot and search entries.
 pub(super) fn visible_child(
     entry: fs::DirEntry,
     root: &Path,

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 // shares: Core's own folders and the folder names the enabled plugins declare.
 use lithe_core_rules::visibility::{
     self as shared_visibility, default_hidden_directories, disabled_built_ins, glob_matches,
-    is_disabled_directory, plugin_generated_directories,
+    is_disabled_directory, is_tree_auto_excluded_name, plugin_generated_directories,
 };
 
 mod events;

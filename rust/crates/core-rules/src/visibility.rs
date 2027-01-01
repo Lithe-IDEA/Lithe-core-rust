@@ -33,9 +33,17 @@ pub const CLASSIFY_VISIBILITY: &str = "workspace.classifyVisibility";
 /// Command name of the defaults query in the Core command namespace.
 pub const VISIBILITY_DEFAULTS: &str = "workspace.visibilityDefaults";
 
-/// Folder names Core itself hides at any depth unless a `!` entry turns them off: Git metadata
-/// (Git support is built into Core) and the containers Lithe creates for linked worktrees.
-/// Every tool-specific folder comes from [`plugin_hidden_directories`].
+/// Metadata folder names Core itself hides from both scans and the default project tree unless
+/// a `!` entry turns them off: Git metadata (Git support is built into Core).
+pub const BUILT_IN_METADATA_DIRECTORIES: &[&str] = &[".git"];
+
+/// Worktree container folder names Core skips in scans, search, history and watchers, while
+/// keeping them browsable as automatically excluded folders in the project tree.
+pub const BUILT_IN_WORKTREE_DIRECTORIES: &[&str] = &[".worktree", ".worktrees"];
+
+/// Folder names Core itself skips in workspace scans at any depth unless a `!` entry turns them
+/// off: Git metadata and the containers Lithe creates for linked worktrees. Every tool-specific
+/// folder comes from [`plugin_hidden_directories`].
 pub const BUILT_IN_HIDDEN_DIRECTORIES: &[&str] = &[".git", ".worktree", ".worktrees"];
 
 /// Folder names the enabled plugins declare, as `workspace.configureVisibility` last set them.
@@ -102,6 +110,48 @@ pub fn plugin_generated_directories() -> Vec<String> {
         })
         .cloned()
         .collect()
+}
+
+/// The plugin-declared folder names that hold VCS metadata (such as `.svn`), hidden from both
+/// workspace scans and the default project tree.
+pub fn plugin_metadata_directories() -> Vec<String> {
+    PLUGIN_HIDDEN_DIRECTORIES
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .metadata
+        .clone()
+}
+
+/// Folder names hidden from the project tree by default: Core's own metadata folders and
+/// plugin-declared VCS metadata folders. Build outputs, dependencies and worktree containers
+/// stay browsable as automatically excluded directories in the tree.
+pub fn tree_hidden_directories() -> Vec<String> {
+    normalize(
+        BUILT_IN_METADATA_DIRECTORIES
+            .iter()
+            .map(|name| (*name).to_string())
+            .chain(plugin_metadata_directories())
+            .collect(),
+    )
+}
+
+/// Folder names automatically excluded from workspace indexing while remaining browsable in the
+/// project tree: worktree containers and plugin-declared generated directories.
+pub fn tree_auto_excluded_directory_names() -> Vec<String> {
+    normalize(
+        BUILT_IN_WORKTREE_DIRECTORIES
+            .iter()
+            .map(|name| (*name).to_string())
+            .chain(plugin_generated_directories())
+            .collect(),
+    )
+}
+
+/// Reports whether `name` is an automatically excluded directory name (ignoring ASCII case).
+pub fn is_tree_auto_excluded_name(name: &str) -> bool {
+    tree_auto_excluded_directory_names()
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case(name))
 }
 
 fn all_plugin_directories(directories: &PluginHiddenDirectories) -> Vec<String> {
@@ -187,6 +237,14 @@ impl VisibilityRules {
             hidden_directories,
             hidden_files,
         )
+    }
+
+    /// Builds visibility rules for project-tree browsing: only metadata folders (Core's `.git`,
+    /// plugin VCS metadata, `.lithe/**`, `.DS_Store`) and caller-supplied rules are hidden by
+    /// default; plugin-declared generated directories and worktree containers remain browsable
+    /// as automatically excluded folders.
+    pub fn for_tree(hidden_directories: Vec<String>, hidden_files: Vec<String>) -> Self {
+        Self::with_default_directories(tree_hidden_directories(), hidden_directories, hidden_files)
     }
 
     /// [`Self::new`] with an explicit list of default folder names instead of Core's own and the

@@ -415,10 +415,36 @@ fn remote_directory_listing_uses_host_paths_visibility_and_natural_order() {
             .map(|entry| entry["name"].as_str().unwrap())
             .collect()
     };
-    assert_eq!(names(0), ["src", "v0.1.4.md", "v0.1.12.md"]);
+    assert_eq!(names(0), ["nested", "src", "v0.1.4.md", "v0.1.12.md"]);
+    assert_eq!(directories[0]["children"][0]["nestedWorktree"], true);
+    assert_eq!(directories[0]["children"][0]["autoExcluded"], true);
     assert_eq!(names(1), ["remote.txt"]);
-    assert_eq!(directories.len(), 2, "nested worktrees cannot be expanded");
+    assert_eq!(
+        directories.len(),
+        3,
+        "nested worktrees remain browsable by default"
+    );
+    assert!(names(2).is_empty(), ".git pointer stays hidden by default");
     assert_eq!(directories[0]["nestedWorktrees"], json!(["nested"]));
+
+    // Hiding excluded directories omits nested worktrees and prevents descending into them.
+    let without_excluded = host.call(
+        "workspace.listDirectories",
+        json!({
+            "paths": ["", "src", "nested"],
+            "hiddenDirectoryNames": ["hidden"],
+            "includeExcluded": false
+        }),
+    );
+    let without_excluded_dirs = without_excluded["directories"].as_array().unwrap();
+    assert_eq!(without_excluded_dirs.len(), 2);
+    let root_names: Vec<&str> = without_excluded_dirs[0]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(root_names, ["src", "v0.1.4.md", "v0.1.12.md"]);
     assert_eq!(
         std::fs::read_to_string(host.root.join("placeholder/local-only.txt")).unwrap(),
         "sentinel"

@@ -16,6 +16,20 @@ pub struct WorkspaceNode {
     /// Omitted for unloaded directories/files; an empty array is a known directory leaf.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<WorkspaceNode>>,
+    /// True when this entry is normally hidden from the project tree (metadata such as `.git`,
+    /// `.lithe`, `.DS_Store`, or plugin VCS metadata) and was returned only because
+    /// `includeHidden` was requested.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// True when this directory is automatically excluded from workspace indexing (a
+    /// plugin-declared generated directory, `.worktree`/`.worktrees`, or a nested linked Git
+    /// worktree).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_excluded: bool,
+    /// True when this directory is a linked Git worktree checked out inside its own repository
+    /// (such as `.claude/worktrees/<name>`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nested_worktree: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

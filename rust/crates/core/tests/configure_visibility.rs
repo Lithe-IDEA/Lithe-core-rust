@@ -327,19 +327,61 @@ fn plugin_declared_folders_are_hidden_by_every_walk_until_cleared() {
     );
     assert_eq!(turned_off["hidden"], json!([false]));
 
-    // The tree and its listing skip the folders without reading them.
+    // Snapshots still skip all declared folders without reading them.
     assert_eq!(
         snapshot_files(&root),
         ["Cargo.toml", "Makefile", "src/Report.txt"]
     );
+    // The project tree hides VCS metadata by default while keeping plugin-declared
+    // generated folders browsable as auto-excluded directories.
     let listing = data(
         "workspace.listDirectories",
         json!({ "root": root, "paths": ["", "legacy", "module"] }),
+    );
+    let listing_text = listing.to_string();
+    assert!(!listing_text.contains("\".svn\""), "{listing_text}");
+    let root_children = listing["directories"][0]["children"].as_array().unwrap();
+    let target = root_children
+        .iter()
+        .find(|child| child["name"] == "target")
+        .expect("plugin-declared generated folder stays browsable in default tree");
+    assert_eq!(target["autoExcluded"], true);
+    let module_children = listing["directories"][2]["children"].as_array().unwrap();
+    let generated = module_children
+        .iter()
+        .find(|child| child["name"] == "generated")
+        .expect("nested plugin-declared generated folder stays browsable");
+    assert_eq!(generated["autoExcluded"], true);
+
+    // Hiding excluded directories omits plugin-declared generated folders.
+    let without_excluded = data(
+        "workspace.listDirectories",
+        json!({
+            "root": root,
+            "paths": ["", "legacy", "module"],
+            "includeExcluded": false
+        }),
     )
     .to_string();
     for hidden in ["\"target\"", "\"generated\"", "\".svn\""] {
-        assert!(!listing.contains(hidden), "{hidden}: {listing}");
+        assert!(
+            !without_excluded.contains(hidden),
+            "{hidden}: {without_excluded}"
+        );
     }
+
+    // Showing hidden entries reveals VCS metadata marked as hidden.
+    let with_hidden = data(
+        "workspace.listDirectories",
+        json!({ "root": root, "paths": ["legacy"], "includeHidden": true }),
+    );
+    let svn = with_hidden["directories"][0]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|child| child["name"] == ".svn")
+        .expect("includeHidden should return VCS metadata");
+    assert_eq!(svn["hidden"], true);
 
     // Search Everywhere lists generated file names on request, never VCS metadata,
     // and content search reads none of them.
