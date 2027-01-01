@@ -14,7 +14,7 @@
 
 ## 待合入
 
-- [@Mucheen](https://github.com/Mucheen) · API-22、API-23、API-25、API-29 · 为受信任的本地项目增加[诊断、代码导航、构建、运行和执行输出接口](../contract/v1/README.md#workspace-diagnostics-navigation-and-executions)。沿用后端协议 0，分别授权。
+- [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) · [@Mucheen](https://github.com/Mucheen) · API-22、API-23、API-25、API-29 · 为受信任的本地项目增加[诊断、代码导航、构建、运行和执行输出接口](../contract/v1/README.md#workspace-diagnostics-navigation-and-executions)。沿用后端协议 0，分别授权。
 
 - [#447](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/447) · [@WhiteZeek](https://github.com/WhiteZeek) · API-09、API-10（关联 [桌面 #3336](https://github.com/1lck/Lithe-IDEA/issues/3336)）。`editor/getSelections` 可返回 `supportsEditSelections`。`editor/applyEdits` 可同时提交编辑前后的主选区，供自定义编辑器在一次撤销中恢复文字和选区方向。省略两个字段时行为不变。权限、协议版本和错误码不变。
 
@@ -217,7 +217,7 @@
 | API-21 | `credentials/get` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-21 | `credentials/set` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-21 | `credentials/delete` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
-| API-22 | `operations/readOutput` | 0 | 待合入 | 待提交 |
+| API-22 | `operations/readOutput` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
 | API-22 | `output/create` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-22 | `output/append` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-22 | `output/clear` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
@@ -228,8 +228,8 @@
 | API-22 | `progress/end` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
 | API-22、API-25 | `languageServer/setStatus` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-23 | `tools/resolve` | 0 | 2026-12-24 | [#405](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/405) |
-| API-23 | `operations/list` | 0 | 待合入 | 待提交 |
-| API-23 | `operations/stop` | 0 | 待合入 | 待提交 |
+| API-23 | `operations/list` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-23 | `operations/stop` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
 | API-23 | `run/start` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-23 | `run/start` | 0（`temporaryFiles` 增加 `{name, base64}` 字节文件） | 2026-11-13 | [#23](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/23) |
 | API-23 | `run/start` | 0（`process.outputEncoding` 可选声明） | 2026-11-20 | [#128](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/128) |
@@ -243,9 +243,9 @@
 | API-24 | `terminal/onExit` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-25 | `editor/registerProviders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-25 | `editor/registerProviders` | 0（新增 `colorDecorations`） | 2026-11-23 | [#188](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/188) |
-| API-25 | `diagnostics/read` | 0 | 待合入 | 待提交 |
-| API-25 | `diagnostics/checkDocument` | 0 | 待合入 | 待提交 |
-| API-25 | `symbols/query` | 0 | 待合入 | 待提交 |
+| API-25 | `diagnostics/read` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-25 | `diagnostics/checkDocument` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-25 | `symbols/query` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
 | API-25 | `languageServer/request` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-25 | `languageServer/notify` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-25 | `languageServer/didChangeState`（通知） | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
@@ -257,13 +257,13 @@
 | API-29 | `tests/start` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
 | API-29 | `tests/results` | 0 | 2026-12-01 | [#234](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/234) |
 | API-29 | `run/ensureConfiguration` | 0 | 待合入 | [#445](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/445) |
-| API-29 | `build/inspect` | 0 | 待合入 | 待提交 |
-| API-29 | `build/reload` | 0 | 待合入 | 待提交 |
-| API-29 | `build/setOption` | 0 | 待合入 | 待提交 |
-| API-29 | `build/execute` | 0 | 待合入 | 待提交 |
-| API-29 | `run/listConfigurations` | 0 | 待合入 | 待提交 |
-| API-29 | `run/startConfiguration` | 0 | 待合入 | 待提交 |
-| API-29 | `run/restartOperation` | 0 | 待合入 | 待提交 |
+| API-29 | `build/inspect` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-29 | `build/reload` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-29 | `build/setOption` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-29 | `build/execute` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-29 | `run/listConfigurations` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-29 | `run/startConfiguration` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-29 | `run/restartOperation` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
 | API-29 | `build/getOptions` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `build/watchConfiguration` | 0 | 2026-11-21 | [#155](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/155) |
 | API-29 | `lithe/build/prepareRun`（提供者方法） | `litheBuild` 0、1（返回值 `outputEncoding` 可选声明） | 2026-11-20 | [#128](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/128) |
