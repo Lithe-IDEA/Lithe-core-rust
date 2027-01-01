@@ -152,6 +152,7 @@ SDK 与插件后端在构建时下载，并按锁定的 SHA-256（或 Git commit
 
 | 教程 | 内容 |
 | --- | --- |
+| [在 Linux 上交叉编译插件](guides/cross-compile-plugins.md#中文) | 推荐的多平台 CI、Go 示例、原生库、签名顺序与真机验证 |
 | [LSP 插件完整生命周期](guides/lsp-plugin-lifecycle.md) | 从 Lua 模板开始：清单、服务器打包、激活、状态目录、停止、升级与卸载 |
 | [插件接入统一日志](guides/plugin-logging.md) | 各 SDK 的安全失败边界、受管诊断通道，以及 `${logDir}` 的本地会话生命周期 |
 | [原生构建工作流](guides/native-build-workflows.md) | Node/Java SDK 的构建执行、精确测试、运行准备，以及用真实 Core 做端到端验证 |
@@ -381,6 +382,7 @@ The example plugins are maintained in their own repositories. Before copying one
 
 | Guide | Covers |
 | --- | --- |
+| [Cross-compile plugins on Linux](guides/cross-compile-plugins.md#english) | Recommended CI layout, a Go example, native libraries, signing order, and native checks |
 | [LSP plugin lifecycle](guides/lsp-plugin-lifecycle.md) | Starting from the Lua template: manifest, server packaging, activation, state directories, shutdown, upgrade, and uninstall |
 | [Plugin logging](guides/plugin-logging.md) | The safe failure boundary of each SDK, the managed diagnostics channel, and the local session lifecycle of `${logDir}` |
 | [Native build workflows](guides/native-build-workflows.md) | Build execution, exact tests, and run preparation in the Node and Java SDKs, and end-to-end verification against a real Core |
