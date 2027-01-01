@@ -285,6 +285,14 @@ struct ResolvePresentationRequest {
     /// Workspace-relative directories currently excluded by `.gitignore`.
     #[serde(default)]
     git_excluded: Vec<String>,
+    /// Workspace-relative directories automatically excluded from indexing by Core or
+    /// enabled plugins (such as plugin-declared generated directories or `.worktrees`).
+    #[serde(default)]
+    auto_excluded: Vec<String>,
+    /// Workspace-relative directories that are nested linked Git worktrees inside this
+    /// repository (such as `.claude/worktrees/<name>`).
+    #[serde(default)]
+    nested_worktrees: Vec<String>,
     #[serde(default)]
     case_insensitive: bool,
     /// Workspace-relative paths (directories or files) to resolve presentation for. It may
@@ -582,7 +590,13 @@ pub fn resolve_presentation_command(payload: Value) -> Result<Value, CoreError> 
     if let Some(shared) = &request.shared_rules {
         validate_rules(shared)?;
     }
-    if request.paths.len() + request.git_excluded.len() + request.plugin_marks.len() > MAX_ENTRIES {
+    if request.paths.len()
+        + request.git_excluded.len()
+        + request.auto_excluded.len()
+        + request.nested_worktrees.len()
+        + request.plugin_marks.len()
+        > MAX_ENTRIES
+    {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
             "Too many paths in directory presentation request",
@@ -594,7 +608,13 @@ pub fn resolve_presentation_command(payload: Value) -> Result<Value, CoreError> 
             "Too many plugin directory types in presentation request",
         ));
     }
-    for path in request.paths.iter().chain(&request.git_excluded) {
+    for path in request
+        .paths
+        .iter()
+        .chain(&request.git_excluded)
+        .chain(&request.auto_excluded)
+        .chain(&request.nested_worktrees)
+    {
         validate_path(path)?;
     }
 
@@ -718,6 +738,16 @@ pub fn resolve_presentation_command(payload: Value) -> Result<Value, CoreError> 
         .iter()
         .map(|p| ident.presentation_key(p))
         .collect();
+    let auto_excluded: BTreeSet<String> = request
+        .auto_excluded
+        .iter()
+        .map(|p| ident.presentation_key(p))
+        .collect();
+    let nested_worktrees: BTreeSet<String> = request
+        .nested_worktrees
+        .iter()
+        .map(|p| ident.presentation_key(p))
+        .collect();
 
     // Compute manual exclusions from user + shared + plugin marks (including custom/plugin
     // types with `excludeIndexing: true`) so indexing stays aligned with presentation.
@@ -765,6 +795,8 @@ pub fn resolve_presentation_command(payload: Value) -> Result<Value, CoreError> 
             &plugin_marks_map,
             &plugin_colors_map,
             &git_excluded,
+            &auto_excluded,
+            &nested_worktrees,
         );
         if resolved.excluded
             && matches!(
@@ -824,6 +856,8 @@ fn resolve_one(
     plugin_marks: &BTreeMap<String, (String, String)>,
     plugin_colors: &BTreeMap<String, (String, String)>,
     git_excluded: &BTreeSet<String>,
+    auto_excluded: &BTreeSet<String>,
+    nested_worktrees: &BTreeSet<String>,
 ) -> ResolvedDirectoryEntry {
     let key = ident.key(raw_path);
     let user_role = user_marks.get(&key);
@@ -838,7 +872,9 @@ fn resolve_one(
         || parents
             .iter()
             .any(|p| user_included.contains(&ident.key(p)));
+    let is_nested_worktree = nested_worktrees.contains(&key);
     let is_vcs_excluded = git_excluded.contains(&key) && !included_by_git_exception;
+    let is_auto_excluded = auto_excluded.contains(&key);
 
     // Determine fallback role (what would apply if the user clears their local override).
     let auto_fallback_role = if let Some(role) = shared_role {
@@ -847,7 +883,9 @@ fn resolve_one(
         Some(role.clone())
     } else if let Some(ct) = glob_type {
         Some(ct.id.clone())
-    } else if is_vcs_excluded {
+    } else if is_nested_worktree {
+        Some("worktree".to_owned())
+    } else if is_vcs_excluded || is_auto_excluded {
         Some("excluded".to_owned())
     } else {
         None
@@ -880,8 +918,12 @@ fn resolve_one(
             "glob".to_owned(),
             plugin_type_owners.get(&ct.id).cloned(),
         )
+    } else if is_nested_worktree {
+        ("worktree".to_owned(), "worktree".to_owned(), None)
     } else if is_vcs_excluded {
         ("excluded".to_owned(), "vcs".to_owned(), None)
+    } else if is_auto_excluded {
+        ("excluded".to_owned(), "auto".to_owned(), None)
     } else {
         ("plain".to_owned(), "plain".to_owned(), None)
     };
@@ -912,6 +954,9 @@ fn resolve_one(
     for ancestor in parents {
         let anc_key = ident.key(&ancestor);
         git_exclusion |= !included_by_git_exception && git_excluded.contains(&anc_key);
+        if auto_excluded.contains(&anc_key) || nested_worktrees.contains(&anc_key) {
+            excluded = true;
+        }
         let anc_role = user_marks
             .get(&anc_key)
             .cloned()
@@ -1049,6 +1094,15 @@ fn style_for_role(
             true,
             false,
             Some("excluded".into()),
+            true,
+            false,
+        ),
+        "worktree" => (
+            "worktree".into(),
+            Some("#e09b3d".into()),
+            true,
+            false,
+            Some("worktree".into()),
             true,
             false,
         ),
