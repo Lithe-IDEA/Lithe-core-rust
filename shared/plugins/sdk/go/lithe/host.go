@@ -471,10 +471,99 @@ func (t *Tests) Results(context WorkspaceContext, params any) (json.RawMessage, 
 	return t.host.scoped(methodTestsResults, context, params)
 }
 
-// Run is host-owned run configuration management (`run.start` permission, API-29).
+// Operations accesses retained workspace executions.
+func (h *Host) Operations() *Operations { return &Operations{host: h} }
+
+// Operations operates on retained workspace executions.
+type Operations struct{ host *Host }
+
+// ReadOutput requires operations.read. Read a bounded page or matching output lines.
+func (s *Operations) ReadOutput(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodOperationsReadOutput, context, params)
+}
+
+// List requires operations.read. List retained executions.
+func (s *Operations) List(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodOperationsList, context, params)
+}
+
+// Stop requires operations.stop. Stop an exact execution.
+func (s *Operations) Stop(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodOperationsStop, context, params)
+}
+
+// Diagnostics accesses published workspace diagnostics and document checks.
+func (h *Host) Diagnostics() *WorkspaceDiagnostics { return &WorkspaceDiagnostics{host: h} }
+
+// WorkspaceDiagnostics operates on published workspace diagnostics and document checks.
+type WorkspaceDiagnostics struct{ host *Host }
+
+// Read requires diagnostics.read. Read published workspace diagnostics.
+func (s *WorkspaceDiagnostics) Read(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodDiagnosticsRead, context, params)
+}
+
+// CheckDocument requires diagnostics.check. Check a document against disk and versioned diagnostics.
+func (s *WorkspaceDiagnostics) CheckDocument(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodDiagnosticsCheckDocument, context, params)
+}
+
+// Symbols accesses workspace language indexes.
+func (h *Host) Symbols() *Symbols { return &Symbols{host: h} }
+
+// Symbols operates on workspace language indexes.
+type Symbols struct{ host *Host }
+
+// Query requires symbols.read. Look up definitions, references, symbols or an outline.
+func (s *Symbols) Query(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodSymbolsQuery, context, params)
+}
+
+// Build accesses existing workspace build instances.
+func (h *Host) Build() *Build { return &Build{host: h} }
+
+// Build operates on existing workspace build instances.
+type Build struct{ host *Host }
+
+// Inspect requires build.model.read. Read build summaries or a page of details.
+func (s *Build) Inspect(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodBuildInspect, context, params)
+}
+
+// Reload requires build.execute. Reload a known build instance.
+func (s *Build) Reload(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodBuildReload, context, params)
+}
+
+// SetOption requires build.options.write. Set or reset a declared build option.
+func (s *Build) SetOption(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodBuildSetOption, context, params)
+}
+
+// Execute requires build.execute. Execute a declared task with an optional bounded wait.
+func (s *Build) Execute(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodBuildExecute, context, params)
+}
+
+// ListConfigurations requires run.configurations.read. List existing configurations and readiness.
+func (s *Run) ListConfigurations(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodRunListConfigurations, context, params)
+}
+
+// StartConfiguration requires run.configurations.execute. Start a named configuration.
+func (s *Run) StartConfiguration(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodRunStartConfiguration, context, params)
+}
+
+// RestartOperation requires run.configurations.execute. Restart a retained run.
+func (s *Run) RestartOperation(context WorkspaceContext, params any) (json.RawMessage, error) {
+	return s.host.scoped(methodRunRestartOperation, context, params)
+}
+
+// Run accesses workspace run configurations. Each action has its own permission.
 func (h *Host) Run() *Run { return &Run{host: h} }
 
-// Run manages saved configurations of this plugin's own runConfigurationTypes.
+// Run manages saved configurations in the workspace.
 type Run struct{ host *Host }
 
 // EnsureConfiguration reuses or creates a local configuration of one of this

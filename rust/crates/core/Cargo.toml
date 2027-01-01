@@ -26,7 +26,6 @@ lithe-execution = { path = "../execution" }
 lithe-git = { path = "../git" }
 lithe-git-host = { path = "../git-host" }
 lithe-github = { path = "../github" }
-lithe-ide-host = { path = "../ide-host" }
 lithe-lsp-engine = { path = "../lsp-engine" }
 lithe-lsp-policy = { path = "../lsp-policy" }
 lithe-network = { path = "../network" }

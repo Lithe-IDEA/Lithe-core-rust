@@ -499,9 +499,7 @@ The MCP configuration and library commands were removed with the agent-facing MC
 subsystem: `mcp.parseConfiguration`, `mcp.parseRegistry`, `mcp.featuredRegistry`,
 `mcp.planWrite`, `mcp.toolPolicy`, `mcp.commandLine`, `mcp.librarySnapshot`,
 `mcp.validateDraft` and `mcp.batchPlan` no longer exist, together with
-`rust/fixtures/mcp` and `rust/contracts/mcp-registry-page.json`. The IDE-facing MCP
-server (`lithe-mcp` plus `rust/fixtures/ide-api/mcp-protocol.json`) is unaffected and
-stays in `lithe-ide-host`.
+`rust/fixtures/mcp` and `rust/contracts/mcp-registry-page.json`.
 
 Every command name `CoreCommand::parse` accepts has exactly one row below. The
 `protocol::command` tests compare this table with the parser, so adding, renaming
@@ -519,7 +517,6 @@ or removing a command fails until the table changes in the same commit.
 | `application.fileAssociations.catalog` | Project the built-in highlighted text suffixes into native package formats |
 | `application.fileAssociations.plan` | Validate an explicit selection against current native association revisions |
 | `core.ping` | Verify the ABI and protocol version |
-| `ideHost.control` | Control the native IDE capability broker |
 | `plugins.declarative.validate` | Validate and normalize a declarative plugin manifest |
 | `plugins.ui.applyResult` | Check a backend result for a plugin view and return the whole view to draw |
 | `plugins.web.open` | Register a plugin page for a web tool window |
@@ -8891,24 +8888,6 @@ one running session's process tree:
   to `1..=32`, with `truncated: true` when more matching ports existed.
 
 Fixtures live in `rust/fixtures/process-lifecycle/listening-ports-v1.json`.
-
-## Local IDE capability broker
-
-`ideHost.control` accepts `{action, arguments}` and delegates to the native
-`lithe-ide-host` adapter. This local host command is not remotely exposed. See
-[IDE API v1](ide-api/v1.md) for the allowlisted plugin/MCP capabilities, connection
-ownership, authorization, output cursors and shutdown semantics.
-Native `open` accepts a `toolExposure` selection of canonical tools and optional
-argument names; a host that omits it serves the whole catalog. A selection is stored
-with the connection and enforced before requests enter its queue. It can only narrow known schemas; it cannot define tool
-types or permissions. Both MCP discovery and native plugin validation use it.
-Native Rust hosts can attach an owner-checked, connection-lifetime callback using
-`attach_ide_request_dispatcher`; this is separate from the request-scoped Git/Agent
-progress callback. It forwards notification IDs only. `ideHost.control` action
-`claim` atomically returns an unexpired, unclaimed request or null before any
-application action. Closing the connection releases the callback. Windows delivers independent,
-window-scoped Tauri events rather than an ordered Channel; a missing notification
-must not block subsequent requests.
 
 ### Hot code replacement
 

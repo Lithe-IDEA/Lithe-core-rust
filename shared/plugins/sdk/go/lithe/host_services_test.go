@@ -1527,3 +1527,18 @@ func TestWorkspaceRegisterSearchProviderAndDispose(t *testing.T) {
 	must(t, done(t, disposing).err)
 	s.close()
 }
+
+func TestDocumentCheckUsesCurrentContext(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	s := startSession(t, backend, []any{0})
+	defer s.close()
+	calling := background(func() (json.RawMessage, error) {
+		return backend.Handle().Host().Diagnostics().CheckDocument(testContext(), map[string]any{"path": "src/a.c"})
+	})
+	request := s.take("lithe/host/diagnostics/checkDocument")
+	eq(t, request["params"], `{"context":{"contextID":"w1","generation":2},"path":"src/a.c"}`)
+	s.reply(request, map[string]any{"verified": false})
+	answered := done(t, calling)
+	must(t, answered.err)
+	eq(t, j(t, string(answered.value)), `{"verified":false}`)
+}

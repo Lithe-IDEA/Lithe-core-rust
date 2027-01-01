@@ -150,6 +150,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-21 | `credentials/get` | 读取本插件保存的密钥，没有时为 `null` | `credentials.store` | 0 |
 | API-21 | `credentials/set` | 保存密钥，最多 16 KiB | `credentials.store` | 0 |
 | API-21 | `credentials/delete` | 删除密钥，没有保存过也返回 `null` | `credentials.store` | 0 |
+| API-22 | `operations/readOutput` | 按游标或匹配行读取有界输出 | `operations.read` | 0 |
 | API-22 | `output/create` | 创建独立输出通道 | `output.write` | 0 |
 | API-22 | `output/append` | 追加有界输出文本 | `output.write` | 0 |
 | API-22 | `output/clear` | 清空输出通道 | `output.write` | 0 |
@@ -160,6 +161,8 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-22 | `progress/end` | 结束进度 | `window.progress` | 0 |
 | API-22、API-25 | `languageServer/setStatus` | 在宿主状态界面显示插件自己的语言服务器准备状态（`preparing`、`ready`、`degraded`、`failed`，可带消息和百分比） | `languageServer.request` | 0 |
 | API-23 | `tools/resolve` | 查询清单要求的一个工具装在哪里：可执行文件、主目录、版本和需要的环境变量，供后端自己启动它；可以带上下文，用该工作区的选择 | 无清单权限，工具须列在 `requiresTools` 里 | 0 |
+| API-23 | `operations/list` | 列出保留的执行记录 | `operations.read` | 0 |
+| API-23 | `operations/stop` | 停止指定执行 | `operations.stop` | 0 |
 | API-23 | `run/start` | 启动宿主拥有的 Run 会话（Run 窗口条目、控制台、停止按钮）；可执行文件只能是工具定义 ID 或插件包内文件，可带临时文件、输出编码、调试和再次运行，返回 `runID` | `run.start` | 0 |
 | API-23 | `run/stop` | 按 `runID` 或 `sessionID` 停止本插件启动的运行或调试会话；不带 `context` | `run.start` | 0 |
 | API-24 | `terminal/create` | 经执行确认创建插件自有原生终端，返回 `terminalID` 和 `generation` | `terminal.create` | 0 |
@@ -169,6 +172,9 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-24 | `terminal/dispose` | 关闭终端，彻底释放句柄、启动配置和历史 | `terminal.create` | 0 |
 | API-24 | `terminal/onExit` | 订阅终端每个 `generation` 的退出结果 | `terminal.create` | 0 |
 | API-25 | `editor/registerProviders` | 注册编辑器语言功能 Provider：把 `definition`、`hover`、`completion`、`codeLens`、`foldingRange`、`semanticTokens`、`colorDecorations`、`documentLink` 绑定到后端的普通函数和文件范围（`selector`）；颜色范围用单独的明暗色 legend，跨来源按稳定 sourceId 字典序合并，返回 `subscriptionID`；语言服务器优先，插件结果只补充 | `editor.providers`（同时需要 `documents.read`） | 0 |
+| API-25 | `diagnostics/read` | 读取已发布的工作区诊断 | `diagnostics.read` | 0 |
+| API-25 | `diagnostics/checkDocument` | 核对磁盘文本和指定版本的文档诊断 | `diagnostics.check` | 0 |
+| API-25 | `symbols/query` | 查询定义、引用、符号或大纲 | `symbols.read` | 0 |
 | API-25 | `languageServer/request` | 向本插件自己的语言服务器发 JSON-RPC 请求，受会话策略检查，返回 `{value}` | `languageServer.request` | 0 |
 | API-25 | `languageServer/notify` | 向本插件自己的语言服务器发通知，返回 `{delivered}` | `languageServer.request` | 0 |
 | API-27 | `editor/registerActions` | 注册编辑器动作：把后端的普通函数绑定到文件范围（`selector`），返回 `subscriptionID` | `editor.actions`（同时需要 `documents.read`） | 0 |
@@ -176,6 +182,13 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-29 | `tests/start` | 插件启动原生测试，完成及重跑时回调原会话 | `tests.start` | 0 |
 | API-29 | `tests/results` | 完成回调期间分页读取本次用例结果 | `tests.start` | 0 |
 | API-29 | `run/ensureConfiguration` | 复用或创建本插件声明的 `runConfigurationTypes` 本地运行配置（不覆写用户已编辑选项），可选刷新并选中标题栏或通过宿主启动运行/调试 | `run.start` | 0 |
+| API-29 | `build/inspect` | 读取构建概要或单页明细 | `build.model.read` | 0 |
+| API-29 | `build/reload` | 重新加载已有构建实例 | `build.execute` | 0 |
+| API-29 | `build/setOption` | 设置或重置已声明的构建选项 | `build.options.write` | 0 |
+| API-29 | `build/execute` | 执行已有构建任务，可有界等待 | `build.execute` | 0 |
+| API-29 | `run/listConfigurations` | 列出已有配置及就绪状态 | `run.configurations.read` | 0 |
+| API-29 | `run/startConfiguration` | 启动指定运行配置 | `run.configurations.execute` | 0 |
+| API-29 | `run/restartOperation` | 重启保留的运行记录 | `run.configurations.execute` | 0 |
 | API-29 | `build/getOptions` | 读取本插件构建实例的生效选项 | `build.options.read` | 0 |
 | API-29 | `build/watchConfiguration` | 订阅构建选项与配置文件变更 | `build.configuration.watch` | 0 |
 | API-29 | `lithe/build/prepareRun`（提供者方法） | 准备宿主启动的运行计划，可选 `outputEncoding` 声明进程管道编码；参数、失败码和生命周期见[运行准备](../contract/v1/README.md#provider-run-preparation) | `process.build` | `litheBuild` 0、1 |
@@ -404,6 +417,7 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-21 | `credentials/get` | Reads a secret this plugin stored, or `null` | `credentials.store` | 0 |
 | API-21 | `credentials/set` | Stores a secret of at most 16 KiB | `credentials.store` | 0 |
 | API-21 | `credentials/delete` | Deletes a secret; also returns `null` when nothing was stored | `credentials.store` | 0 |
+| API-22 | `operations/readOutput` | Read a bounded page or matching output lines | `operations.read` | 0 |
 | API-22 | `output/create` | Create an independent output channel | `output.write` | 0 |
 | API-22 | `output/append` | Append bounded output text | `output.write` | 0 |
 | API-22 | `output/clear` | Clear an output channel | `output.write` | 0 |
@@ -414,6 +428,8 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-22 | `progress/end` | Release progress | `window.progress` | 0 |
 | API-22, API-25 | `languageServer/setStatus` | Shows the plugin's own language server preparation state (`preparing`, `ready`, `degraded`, `failed`, optionally with a message and a percentage) in the host's status UI | `languageServer.request` | 0 |
 | API-23 | `tools/resolve` | Tells where a tool the manifest requires is installed, so the backend can start it itself: the executable, home, version and the environment it needs; with a context, the choice for that workspace counts | No manifest permission; `requiresTools` must list the tool | 0 |
+| API-23 | `operations/list` | List retained executions | `operations.read` | 0 |
+| API-23 | `operations/stop` | Stop an exact execution | `operations.stop` | 0 |
 | API-23 | `run/start` | Starts a host-owned Run session (Run window entry, console, Stop button); the executable can only be a tool-definition ID or a file inside the plugin package, and the call can carry temporary files, an output encoding, debugging, and rerun, and returns a `runID` | `run.start` | 0 |
 | API-23 | `run/stop` | Stops a run or debug session this plugin started, by `runID` or `sessionID`; takes no `context` | `run.start` | 0 |
 | API-24 | `terminal/create` | Creates a plugin-owned native terminal after execution consent and returns `terminalID` and `generation` | `terminal.create` | 0 |
@@ -423,6 +439,9 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-24 | `terminal/dispose` | Closes the terminal and releases its handle, launch settings, and history for good | `terminal.create` | 0 |
 | API-24 | `terminal/onExit` | Subscribes to the exit outcome of each `generation` of a terminal | `terminal.create` | 0 |
 | API-25 | `editor/registerProviders` | Registers editor language-feature providers: binds `definition`, `hover`, `completion`, `codeLens`, `foldingRange`, `semanticTokens`, `colorDecorations`, or `documentLink` to an ordinary backend function and file ranges (`selector`), and returns a `subscriptionID`; color ranges use a separate light/dark legend and merge by stable `sourceId` lexical order; the language server answers first for language features, while color ranges layer independently over syntax and semantic tokens | `editor.providers` (also needs `documents.read`) | 0 |
+| API-25 | `diagnostics/read` | Read published workspace diagnostics | `diagnostics.read` | 0 |
+| API-25 | `diagnostics/checkDocument` | Check a document against disk and versioned diagnostics | `diagnostics.check` | 0 |
+| API-25 | `symbols/query` | Look up definitions, references, symbols or an outline | `symbols.read` | 0 |
 | API-25 | `languageServer/request` | Sends a JSON-RPC request to the plugin's own language server, checked against the session policy, and returns `{value}` | `languageServer.request` | 0 |
 | API-25 | `languageServer/notify` | Sends a notification to the plugin's own language server and returns `{delivered}` | `languageServer.request` | 0 |
 | API-27 | `editor/registerActions` | Registers editor actions that bind an ordinary backend function to file ranges (`selector`) and returns a `subscriptionID` | `editor.actions` (also needs `documents.read`) | 0 |
@@ -430,6 +449,13 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-29 | `tests/start` | Starts a native Tests run with session-owned completion and rerun routing | `tests.start` | 0 |
 | API-29 | `tests/results` | Reads a page of per-case statuses during completion | `tests.start` | 0 |
 | API-29 | `run/ensureConfiguration` | Reuses or creates a local configuration of one of this plugin's own declared `runConfigurationTypes` without overwriting user-edited options, optionally selecting it in the title bar or starting Run/Debug through the host | `run.start` | 0 |
+| API-29 | `build/inspect` | Read build summaries or a page of details | `build.model.read` | 0 |
+| API-29 | `build/reload` | Reload a known build instance | `build.execute` | 0 |
+| API-29 | `build/setOption` | Set or reset a declared build option | `build.options.write` | 0 |
+| API-29 | `build/execute` | Execute a declared task with an optional bounded wait | `build.execute` | 0 |
+| API-29 | `run/listConfigurations` | List existing configurations and readiness | `run.configurations.read` | 0 |
+| API-29 | `run/startConfiguration` | Start a named configuration | `run.configurations.execute` | 0 |
+| API-29 | `run/restartOperation` | Restart a retained run | `run.configurations.execute` | 0 |
 | API-29 | `build/getOptions` | Reads effective options of the calling plugin’s build instance | `build.options.read` | 0 |
 | API-29 | `build/watchConfiguration` | Subscribes to changes to build options and configuration files | `build.configuration.watch` | 0 |
 | API-29 | `lithe/build/prepareRun` (provider method) | Prepares a host-owned launch plan; optional `outputEncoding` declares the process pipe encoding; see [run preparation](../contract/v1/README.md#provider-run-preparation) for params, failures and lifecycle | `process.build` | `litheBuild` 0, 1 |

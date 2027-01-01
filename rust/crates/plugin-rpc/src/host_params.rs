@@ -35,7 +35,9 @@ pub(crate) fn check_host_params(
         _ => return Err(invalid("Params must be an object.")),
     };
     let allowed: &[&str] = match rule {
-        HostParams::Workflow => return Err(invalid("Workflow validation requires a method.")),
+        HostParams::Workflow | HostParams::WorkspaceService => {
+            return Err(invalid("Validation requires a method."))
+        }
         HostParams::Empty => &[],
         HostParams::Credential { with_secret: true } => &["key", "secret"],
         HostParams::Credential { with_secret: false } => &["key"],
@@ -511,7 +513,10 @@ pub(crate) fn check_host_params(
         HostParams::RunEnsureConfiguration => {
             check_run_ensure_configuration_params(params, &invalid)?
         }
-        HostParams::Empty | HostParams::Object | HostParams::Workflow => {}
+        HostParams::Empty
+        | HostParams::Object
+        | HostParams::Workflow
+        | HostParams::WorkspaceService => {}
     }
     Ok(())
 }

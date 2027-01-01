@@ -567,7 +567,27 @@ impl Host {
         Tests { host: self.clone() }
     }
 
-    /// Host-owned run configuration management (`run.start` permission, API-29).
+    /// Access retained workspace executions.
+    pub fn operations(&self) -> Operations {
+        Operations { host: self.clone() }
+    }
+
+    /// Access published workspace diagnostics and document checks.
+    pub fn diagnostics(&self) -> WorkspaceDiagnostics {
+        WorkspaceDiagnostics { host: self.clone() }
+    }
+
+    /// Access workspace language indexes.
+    pub fn symbols(&self) -> Symbols {
+        Symbols { host: self.clone() }
+    }
+
+    /// Access existing workspace build instances.
+    pub fn build(&self) -> Build {
+        Build { host: self.clone() }
+    }
+
+    /// Workspace run configurations with separate grants per action.
     pub fn run(&self) -> Run {
         Run { host: self.clone() }
     }
@@ -1791,12 +1811,131 @@ impl Tests {
     }
 }
 
-/// Host-owned run configuration helpers (`run.start` permission, API-29).
+/// Access to retained workspace executions.
+pub struct Operations {
+    host: Host,
+}
+
+impl Operations {
+    /// Read a bounded page or matching output lines. Requires `operations.read`.
+    pub fn read_output(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::OPERATIONS_READ_OUTPUT, context, params)
+    }
+
+    /// List retained executions. Requires `operations.read`.
+    pub fn list(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::OPERATIONS_LIST, context, params)
+    }
+
+    /// Stop an exact execution. Requires `operations.stop`.
+    pub fn stop(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::OPERATIONS_STOP, context, params)
+    }
+}
+
+/// Access to published workspace diagnostics and document checks.
+pub struct WorkspaceDiagnostics {
+    host: Host,
+}
+
+impl WorkspaceDiagnostics {
+    /// Read published workspace diagnostics. Requires `diagnostics.read`.
+    pub fn read(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::DIAGNOSTICS_READ, context, params)
+    }
+
+    /// Check a document against disk and versioned diagnostics. Requires `diagnostics.check`.
+    pub fn check_document(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::DIAGNOSTICS_CHECK_DOCUMENT, context, params)
+    }
+}
+
+/// Access to workspace language indexes.
+pub struct Symbols {
+    host: Host,
+}
+
+impl Symbols {
+    /// Look up definitions, references, symbols or an outline. Requires `symbols.read`.
+    pub fn query(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::SYMBOLS_QUERY, context, params)
+    }
+}
+
+/// Access to existing workspace build instances.
+pub struct Build {
+    host: Host,
+}
+
+impl Build {
+    /// Read build summaries or a page of details. Requires `build.model.read`.
+    pub fn inspect(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::BUILD_INSPECT, context, params)
+    }
+
+    /// Reload a known build instance. Requires `build.execute`.
+    pub fn reload(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::BUILD_RELOAD, context, params)
+    }
+
+    /// Set or reset a declared build option. Requires `build.options.write`.
+    pub fn set_option(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host.scoped(methods::BUILD_SET_OPTION, context, params)
+    }
+
+    /// Execute a declared task with an optional bounded wait. Requires `build.execute`.
+    pub fn execute(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::HOST_BUILD_EXECUTE, context, params)
+    }
+}
+
+/// Workspace run configurations, with independent read and execution permissions.
 pub struct Run {
     host: Host,
 }
 
 impl Run {
+    /// List existing configurations and readiness. Requires `run.configurations.read`.
+    pub fn list_configurations(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::RUN_LIST_CONFIGURATIONS, context, params)
+    }
+
+    /// Start a named configuration. Requires `run.configurations.execute`.
+    pub fn start_configuration(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::RUN_START_CONFIGURATION, context, params)
+    }
+
+    /// Restart a retained run. Requires `run.configurations.execute`.
+    pub fn restart_operation(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Value, SdkError> {
+        self.host
+            .scoped(methods::RUN_RESTART_OPERATION, context, params)
+    }
+
     /// Reuses or creates a local configuration of one of this plugin's own
     /// declared `runConfigurationTypes`, optionally selecting and starting it.
     pub fn ensure_configuration(

@@ -41,6 +41,7 @@ mod host_notifications;
 mod host_params;
 mod host_requests;
 mod tools;
+mod workspace_services;
 
 pub use channels::*;
 pub use failures::*;
@@ -175,6 +176,16 @@ pub const HOST_PERMISSIONS: &[&str] = &[
     "network.request",
     "workspace.files.read",
     "workspace.files.watch",
+    "build.execute",
+    "build.model.read",
+    "build.options.write",
+    "diagnostics.check",
+    "diagnostics.read",
+    "operations.read",
+    "operations.stop",
+    "run.configurations.execute",
+    "run.configurations.read",
+    "symbols.read",
     "build.options.read",
     "build.configuration.watch",
     "workspace.search",

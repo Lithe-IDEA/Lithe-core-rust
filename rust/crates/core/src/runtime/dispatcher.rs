@@ -280,15 +280,6 @@ fn dispatch(
         CoreCommand::ApplicationFileAssociations
         | CoreCommand::ApplicationCli
         | CoreCommand::DesktopTheme => rules_response(id, &parsed.command, parsed.payload),
-        CoreCommand::IdeHostControl => {
-            let action = parsed.payload["action"].as_str().unwrap_or("");
-            match lithe_ide_host::execute(action, parsed.payload["arguments"].clone()) {
-                Ok(data) => CoreResponse::success(id, data),
-                Err(message) => {
-                    CoreResponse::failure(id, CoreError::new(ErrorCode::InvalidRequest, message))
-                }
-            }
-        }
         CoreCommand::Ping => CoreResponse::success(
             id,
             json!({

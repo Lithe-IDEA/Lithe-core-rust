@@ -57,8 +57,6 @@ pub enum CoreCommand {
     DesktopTheme,
     /// Plans built-in text format registration (`application.fileAssociations.*`).
     ApplicationFileAssociations,
-    /// Controls the native IDE capability broker (`ideHost.control`).
-    IdeHostControl,
     /// Reports the Core and protocol versions (`core.ping`).
     Ping,
     /// Matches host-localized action text without workspace I/O (`search.actions`).
@@ -1275,7 +1273,6 @@ impl CoreCommand {
             "application.fileAssociations.catalog" => Some(Self::ApplicationFileAssociations),
             "application.fileAssociations.plan" => Some(Self::ApplicationFileAssociations),
             "core.ping" => Some(Self::Ping),
-            "ideHost.control" => Some(Self::IdeHostControl),
             "plugins.declarative.validate" => {
                 Some(Self::Plugins(PluginsCommand::DeclarativeValidate))
             }

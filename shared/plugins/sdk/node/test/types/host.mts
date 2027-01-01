@@ -323,3 +323,16 @@ async function runConfigs(context: WorkspaceContext) {
 }
 void runConfigs;
 void remoteRoots;
+
+async function workspaceServices(context: WorkspaceContext) {
+  await backend.host.diagnostics.checkDocument(context, { path: 'src/a.c' });
+  await backend.host.symbols.query(context, { kind: 'references', path: 'src/a.c', line: 1, column: 1 });
+  await backend.host.operations.readOutput(context, { operationID: 'id', level: 'error' });
+  await backend.host.run.listConfigurations(context);
+  await backend.host.build.setOption(context, { instanceID: 'b', optionID: 'x', value: null });
+  // @ts-expect-error A cursor continues an unfiltered page.
+  await backend.host.operations.readOutput(context, { operationID: 'id', cursor: 'p', tailLines: 1 });
+  // @ts-expect-error A definition needs a position.
+  await backend.host.symbols.query(context, { kind: 'definition', path: 'src/a.c' });
+}
+void workspaceServices;
