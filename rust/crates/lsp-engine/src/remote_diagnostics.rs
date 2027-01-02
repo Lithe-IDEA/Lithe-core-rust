@@ -21,6 +21,12 @@ impl Publication {
     fn bytes(&self) -> usize {
         self.uri.len() + self.message.as_ref().map_or(0, String::len)
     }
+
+    // Prefer the open editor, then a withdrawal over a new disk report.
+    // Keep FIFO order among surviving frames.
+    fn priority(&self) -> (bool, bool) {
+        (self.buffer, self.withdrawal)
+    }
 }
 
 /// Protected by the session state lock, including cancellation at policy changes and stop.
@@ -88,7 +94,6 @@ impl RemoteDiagnostics {
         } else {
             message
         };
-        let wake = self.pending.is_empty();
         if !buffer {
             if let Some(index) = self.pending.iter().position(|item| {
                 !item.buffer && item.message.is_some() && item.uri == uri && item.version == version
@@ -104,21 +109,29 @@ impl RemoteDiagnostics {
             withdrawal: oversized || params["diagnostics"].as_array().is_some_and(Vec::is_empty),
             edit_revision: self.edit_revision,
         };
-        // Append replacements at their new position to preserve the wire
-        // order of the remaining reports, including alternate URI spellings.
+        self.push(item)
+    }
+
+    fn push(&mut self, item: Publication) -> bool {
+        let wake = self.pending.is_empty();
         while self.pending.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES
             || self.bytes + item.bytes() > MAX_PENDING_BYTES
         {
-            // A project compilation must not evict a buffer's update or
-            // withdrawal. Preserve wire order among the surviving frames.
             lithe_diagnostics::core_events::note_dropped();
-            if let Some(index) = self.pending.iter().position(|frame| !frame.buffer) {
-                self.bytes -= self.pending.remove(index).unwrap().bytes();
-            } else if item.buffer {
-                self.pop().expect("a single publication fits the budget");
-            } else {
+            let Some((index, oldest)) = self
+                .pending
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, frame)| frame.priority())
+            else {
+                return false;
+            };
+            if oldest.priority() > item.priority()
+                || (item.message.is_none() && oldest.priority() == item.priority())
+            {
                 return false;
             }
+            self.bytes -= self.pending.remove(index).unwrap().bytes();
         }
         self.bytes += item.bytes();
         self.pending.push_back(item);
@@ -126,25 +139,20 @@ impl RemoteDiagnostics {
     }
 
     /// Resolve an unfamiliar link on the session host, before later reports
-    /// can replace its target. Watcher bursts must not evict publications.
+    /// can replace its target. Never displace a queued withdrawal for it.
     pub(super) fn enqueue_withdrawal(&mut self, uri: &str) -> bool {
-        if self.pending.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES
-            || self.bytes + uri.len() > MAX_PENDING_BYTES
-        {
+        if uri.len() > MAX_PENDING_BYTES {
             lithe_diagnostics::core_events::note_dropped();
             return false;
         }
-        let wake = self.pending.is_empty();
-        self.bytes += uri.len();
-        self.pending.push_back(Publication {
+        self.push(Publication {
             uri: uri.to_owned(),
             version: None,
             message: None,
             buffer: false,
             withdrawal: true,
             edit_revision: self.edit_revision,
-        });
-        wake
+        })
     }
 
     /// Reports depend on the old policy. Revocations can never add data
@@ -421,6 +429,13 @@ mod tests {
         assert!(!queue.enqueue_withdrawal("file:///link"));
         assert_eq!(queue.pending.len(), MAX_WORKSPACE_DIAGNOSTIC_FILES);
         assert_eq!(queue.pop().unwrap().uri, "file:///1");
+        // Ordinary disk reports cannot displace even the oldest withdrawal.
+        let value = json!({"params":{"uri":"new", "diagnostics":[{"message":"new"}]}});
+        queue.enqueue(&value, value.to_string(), None, false);
+        let value = json!({"params":{"uri":"next", "diagnostics":[{"message":"next"}]}});
+        queue.enqueue(&value, value.to_string(), None, false);
+        assert_eq!(queue.pop().unwrap().uri, "file:///2");
+        while queue.pop().is_some() {}
         for name in ["first", "second"] {
             let value = json!({"params":{
                 "uri":name, "diagnostics":[{"message":"x".repeat(MAX_PENDING_BYTES / 2)}]

@@ -8919,6 +8919,17 @@ fn remote_diagnostics_open_preserves_unrelated_queued_withdrawals() {
     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
     queue_diagnostics(&session, a, json!(1), "");
     queue_diagnostics(&session, &disk, Value::Null, "");
+    // A byte-limited (not count-limited) backlog must retain withdrawals
+    // even when the target has no open buffer.
+    let large = "x".repeat(120 * 1024);
+    for n in 0..35 {
+        queue_diagnostics(
+            &session,
+            &format!("file:///workspace/new-{n}.go"),
+            Value::Null,
+            &large,
+        );
+    }
     harness.sync(b, "b");
     queue_diagnostics(&session, b, json!(1), "last");
     release.send(()).unwrap();
@@ -8928,11 +8939,16 @@ fn remote_diagnostics_open_preserves_unrelated_queued_withdrawals() {
         vec![
             (x.to_owned(), vec!["in flight".to_owned()]),
             (a.to_owned(), vec![]),
-            (disk, vec![]),
+            (disk.clone(), vec![]),
             (b.to_owned(), vec!["last".to_owned()])
         ]
     );
     assert!(session.lock_state().unwrap().client.diagnostics[a].is_empty());
+    assert!(!session
+        .lock_state()
+        .unwrap()
+        .workspace_diagnostics
+        .contains_key(&disk));
     session.stop().unwrap();
     harness.server.exit(Some(0));
     harness.await_state(LspLifecycleState::Stopped);
