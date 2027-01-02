@@ -926,6 +926,39 @@ fn client_core_preserves_class_completion_namespace_and_import_edits() {
 }
 
 #[test]
+fn workspace_diagnostics_need_an_authorized_target_and_no_buffer_version() {
+    let uri = "file:///workspace/dependency.txt";
+    let mut state = LspClientState::default();
+    let mut params = json!({"uri":uri, "diagnostics":[{
+        "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},
+        "message":"missing argument",
+        "relatedInformation":[{"location":{"uri":"file:///outside.txt",
+            "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}},
+            "message":"not authorized"}]
+    }, {
+        "range":{"start":{"line":-1,"character":0},"end":{"line":0,"character":1}},
+        "message":"invalid range"
+    }]});
+    assert!(client_apply_diagnostics(&mut state, &params, None)
+        .unwrap()
+        .is_none());
+    let event = client_apply_diagnostics(&mut state, &params, Some(uri))
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.uri.as_deref(), Some(uri));
+    let diagnostics = event.diagnostics.unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].message, "missing argument");
+    assert!(diagnostics[0].related_information.is_empty());
+    assert!(state.open_documents.is_empty());
+    assert!(state.diagnostics.is_empty());
+    params["version"] = json!(1);
+    assert!(client_apply_diagnostics(&mut state, &params, Some(uri))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn client_core_ignores_diagnostics_for_unopened_or_stale_document_versions() {
     let uri = "file:///tmp/project/main.rs";
     let unopened = client_apply_server_message(ClientApplyServerMessageRequest {

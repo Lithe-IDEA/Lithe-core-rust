@@ -76,11 +76,7 @@ impl RuntimeSession {
         };
         let method = value.get("method").and_then(Value::as_str);
         if method == Some("textDocument/publishDiagnostics") {
-            if let Some(uri) = value.pointer("/params/uri").and_then(Value::as_str) {
-                if lithe_project::indexing::uri_is_excluded(&self.root_uri, uri).unwrap_or(true) {
-                    return Ok(());
-                }
-            }
+            return self.apply_diagnostics(&value, message.len(), after_policy_check);
         }
         after_policy_check();
         if server_message_clears_hovers(&value) {
@@ -119,19 +115,9 @@ impl RuntimeSession {
             {
                 return Ok(());
             }
-            let redirected = if method == Some("textDocument/publishDiagnostics") {
-                let state = &mut *state;
-                diagnostics_addressed_to_open_document(
-                    &state.client.open_documents,
-                    &mut state.linked_document_paths,
-                    &value,
-                )
-            } else {
-                None
-            };
             let reduced = client_apply_server_message_for_plugin(
                 state.client.clone(),
-                redirected.as_ref().unwrap_or(&value),
+                &value,
                 self.plugin_id.is_some(),
             )?;
             outbound = reduced.messages;
@@ -461,16 +447,6 @@ impl RuntimeSession {
                         event.result.unwrap_or_default(),
                         "keymapImportProviders",
                     );
-                } else if event.kind == "diagnostics" {
-                    if let Some(uri) = event.uri.as_deref() {
-                        push_diagnostics_event(
-                            self,
-                            &mut state,
-                            uri,
-                            event.version,
-                            event.diagnostics.unwrap_or_default(),
-                        );
-                    }
                 } else if event.kind == "notification"
                     && event.method.as_deref() == Some(lithe_lsp_client::plugin_logging::METHOD)
                 {

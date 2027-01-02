@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// Leave room in the host's per-server store for open documents. Limit the
+/// size of each disk report as well as the number of distinct files.
+pub(crate) const MAX_WORKSPACE_DIAGNOSTIC_FILES: usize = 512;
+pub(crate) const MAX_WORKSPACE_DIAGNOSTIC_BYTES: usize = 128 * 1024;
+const MAX_DIAGNOSTICS_PER_FILE: usize = 1000;
+
 impl RuntimeSession {
     pub(crate) fn save_document(&self, request: SaveDocumentRequest) -> Result<bool, CoreError> {
         let outbound_order = self.lock_outbound_order()?;
@@ -68,6 +74,11 @@ impl RuntimeSession {
             let mut state = self.lock_state()?;
             ensure_not_terminal(state.lifecycle)?;
             state.hover_cache.clear();
+            for uri in normalized.keys() {
+                if state.workspace_diagnostics.remove(uri) {
+                    push_diagnostics_event(self, &mut state, uri, None, Vec::new());
+                }
+            }
             if !state.client.initialized {
                 state.pending_workspace_file_changes.extend(normalized);
                 return Ok(());
@@ -118,6 +129,11 @@ impl RuntimeSession {
             }
             state.hover_cache.clear();
             if state.client.initialized {
+                let had_diagnostics = state
+                    .client
+                    .diagnostics
+                    .get(&uri)
+                    .is_some_and(|items| !items.is_empty());
                 let response = if state
                     .client
                     .open_documents
@@ -145,6 +161,9 @@ impl RuntimeSession {
                 };
                 state.client = response.state;
                 messages = response.messages;
+                if state.workspace_diagnostics.remove(&uri) || had_diagnostics {
+                    push_diagnostics_event(self, &mut state, &uri, None, Vec::new());
+                }
                 document_version = state
                     .client
                     .open_documents
@@ -185,6 +204,140 @@ impl RuntimeSession {
             document_version,
             changed: true,
         })
+    }
+
+    /// The caller serializes indexing policy, document changes and publications.
+    /// Resolve files outside the state lock, then recheck for a concurrent stop.
+    pub(crate) fn apply_diagnostics(
+        &self,
+        message: &Value,
+        bytes: usize,
+        after_policy_check: impl FnOnce(),
+    ) -> Result<(), CoreError> {
+        let Some(uri) = message.pointer("/params/uri").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let (redirected, open) = {
+            let mut state = self.lock_state()?;
+            if state.lifecycle != LspLifecycleState::Ready {
+                return Ok(());
+            }
+            let state = &mut *state;
+            let redirected = diagnostics_addressed_to_open_document(
+                &state.client.open_documents,
+                &mut state.linked_document_paths,
+                message,
+            );
+            (redirected, state.client.open_documents.contains_key(uri))
+        };
+        let params = &redirected.as_ref().unwrap_or(message)["params"];
+        let Some(items) = params["diagnostics"].as_array() else {
+            return Ok(());
+        };
+        let target = if !open
+            && redirected.is_none()
+            && params["version"].is_null()
+            && self.log_identity.role == SessionRole::LanguageServer
+        {
+            self.workspace_diagnostic_target(uri)
+        } else {
+            None
+        };
+        let key = target.as_ref().map_or(uri, |(key, _)| key.as_str());
+        let excluded =
+            lithe_project::indexing::uri_is_excluded(&self.root_uri, key).unwrap_or(true);
+        after_policy_check();
+        let oversized =
+            bytes > MAX_WORKSPACE_DIAGNOSTIC_BYTES || items.len() > MAX_DIAGNOSTICS_PER_FILE;
+        if oversized && target.is_some() {
+            lithe_diagnostics::core_events::note_dropped();
+        }
+        let authorized = !excluded
+            && !oversized
+            && !items.is_empty()
+            && target
+                .as_ref()
+                .is_some_and(|(_, path)| self.can_publish_diagnostics(path));
+        let mut state = self.lock_state()?;
+        if state.lifecycle != LspLifecycleState::Ready {
+            return Ok(());
+        }
+        // Deleted or inaccessible files may only withdraw their previous result.
+        if !authorized && target.is_some() && state.workspace_diagnostics.remove(key) {
+            push_diagnostics_event(self, &mut state, key, None, Vec::new());
+            return Ok(());
+        }
+        if excluded {
+            return Ok(());
+        }
+        let Some(event) = lithe_lsp_client::client_apply_diagnostics(
+            &mut state.client,
+            params,
+            authorized.then_some(key),
+        )?
+        else {
+            return Ok(());
+        };
+        let uri = event.uri.expect("diagnostic event has a document");
+        let diagnostics = event.diagnostics.unwrap_or_default();
+        if !state.client.open_documents.contains_key(&uri) {
+            if diagnostics.is_empty() {
+                if !state.workspace_diagnostics.remove(&uri) {
+                    return Ok(());
+                }
+            } else if !state.workspace_diagnostics.contains(&uri) {
+                // A stalled consumer may also have withdrawals queued for
+                // files no longer counted in the active set.
+                if state.workspace_diagnostics.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES
+                    || state.events.len() >= 2 * MAX_WORKSPACE_DIAGNOSTIC_FILES
+                {
+                    lithe_diagnostics::core_events::note_dropped();
+                    return Ok(());
+                }
+                state.workspace_diagnostics.insert(uri.clone());
+            }
+        }
+        push_diagnostics_event(self, &mut state, &uri, event.version, diagnostics);
+        Ok(())
+    }
+
+    /// Keep the host's spelling even if the server resolved a linked root.
+    /// A lexical identity is sufficient to withdraw an already deleted file.
+    fn workspace_diagnostic_target(&self, uri: &str) -> Option<(String, PathBuf)> {
+        let platform = lithe_platform::Platform::HOST;
+        if uri.contains(['?', '#']) {
+            return None;
+        }
+        let root = lithe_document_uri::native_path_for_uri(&self.root_uri, platform)?;
+        let root = Path::new(&root);
+        let path = PathBuf::from(lithe_document_uri::native_path_for_uri(uri, platform)?);
+        let resolved_root = self.workspace_root.as_ref()?;
+        let relative = path
+            .strip_prefix(root)
+            .or_else(|_| path.strip_prefix(resolved_root))
+            .ok()?;
+        if relative
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        {
+            return None;
+        }
+        let path = root.join(relative);
+        let key = lithe_document_uri::DocumentPathPlatform::Auto
+            .document_uri(path.to_str()?)
+            .ok()?;
+        Some((key, path))
+    }
+
+    fn can_publish_diagnostics(&self, path: &Path) -> bool {
+        let Ok(resolved) = lithe_workspace::fs::canonicalize(path) else {
+            return false;
+        };
+        self.workspace_root
+            .as_ref()
+            .is_some_and(|root| resolved.starts_with(root))
+            && lithe_workspace::fs::is_file(&resolved).unwrap_or(false)
+            && lithe_workspace::fs::File::open(resolved).is_ok()
     }
 
     pub(crate) fn close_document(&self, uri: &str) -> Result<(), CoreError> {
