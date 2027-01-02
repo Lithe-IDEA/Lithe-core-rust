@@ -14,7 +14,7 @@
 
 ## 待合入
 
-- 待合入 · [@Mucheen](https://github.com/Mucheen) · API-23、API-25（关联 [桌面 #3662](https://github.com/1lck/Lithe-IDEA/issues/3662)）。`diagnostics/read` 新增可选参数 `operationID`，允许在构建或运行超过 5 秒有界等待后按执行 ID 取回该次执行捕获的结构化编译错误（返回 `{operationID,state,exitCode,failureKind?,message?,errorCount,diagnostics,truncated}` 或 `OPERATION_EXPIRED`/`NOT_FOUND`）；`operations/list` 终态执行可选附带 `failureKind`、`errorCount`、`message` 摘要。省略 `operationID` 时原有工作区快照行为不变。沿用 `backend` 0、既有权限与错误码，无版本升版；四语 SDK 同步更新说明与类型/单元测试。
+- [#460](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/460) · [@Mucheen](https://github.com/Mucheen) · API-23、API-25（关联 [桌面 #3662](https://github.com/1lck/Lithe-IDEA/issues/3662)）。`diagnostics/read` 新增可选参数 `operationID`，允许在构建或运行超过 5 秒有界等待后按执行 ID 取回该次执行捕获的结构化编译错误（返回 `{operationID,state,exitCode,failureKind?,message?,errorCount,diagnostics,truncated}` 或 `OPERATION_EXPIRED`/`NOT_FOUND`）；`operations/list` 终态执行可选附带 `failureKind`、`errorCount`、`message` 摘要。省略 `operationID` 时原有工作区快照行为不变。沿用 `backend` 0、既有权限与错误码，无版本升版；四语 SDK 同步更新说明与类型/单元测试。
 
 - [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) · [@Mucheen](https://github.com/Mucheen) · API-22、API-23、API-25、API-29 · 为受信任的本地项目增加[诊断、代码导航、构建、运行和执行输出接口](../contract/v1/README.md#workspace-diagnostics-navigation-and-executions)。沿用后端协议 0，分别授权。
 
@@ -232,7 +232,7 @@
 | API-22、API-25 | `languageServer/setStatus` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-23 | `tools/resolve` | 0 | 2026-12-24 | [#405](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/405) |
 | API-23 | `operations/list` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
-| API-23 | `operations/list` | 0（终态执行可选附带 `failureKind`、`errorCount`、`message` 摘要） | 待合入 | 待补 |
+| API-23 | `operations/list` | 0（终态执行可选附带 `failureKind`、`errorCount`、`message` 摘要） | 待合入 | [#460](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/460) |
 | API-23 | `operations/stop` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
 | API-23 | `run/start` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-23 | `run/start` | 0（`temporaryFiles` 增加 `{name, base64}` 字节文件） | 2026-11-13 | [#23](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/23) |
@@ -248,7 +248,7 @@
 | API-25 | `editor/registerProviders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-25 | `editor/registerProviders` | 0（新增 `colorDecorations`） | 2026-11-23 | [#188](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/188) |
 | API-25 | `diagnostics/read` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
-| API-25 | `diagnostics/read` | 0（新增可选 `operationID` 按执行 ID 读取结构化编译错误） | 待合入 | 待补 |
+| API-25 | `diagnostics/read` | 0（新增可选 `operationID` 按执行 ID 读取结构化编译错误） | 待合入 | [#460](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/460) |
 | API-25 | `diagnostics/checkDocument` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
 | API-25 | `symbols/query` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
 | API-25 | `languageServer/request` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |

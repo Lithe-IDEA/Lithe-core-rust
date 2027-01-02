@@ -750,6 +750,10 @@ or removing a command fails until the table changes in the same commit.
 | `workbench.notifications.reduceReadState` | Apply one notification arrival or mark a window's history read; return bounded unread identities and the ready-to-render count (from `lithe-core-rules`) |
 | `workbench.workspaceSession.normalize` | Deduplicate and bound a window's open project list and resolve its active project tab (from `lithe-core-rules`) |
 | `workbench.workspaceSession.planRestore` | Decide which saved project tabs to reopen at startup after checking launch overrides and existing directories (from `lithe-core-rules`) |
+| `workbench.workspaceQuery.project` | Project workspace diagnostics, symbols or locations into 1-based UTF-16 coordinates within a 32 KiB JSON budget (from `lithe-core-rules`) |
+| `workbench.workspaceQuery.checkDocument` | Evaluate verified single-document check status against disk and versioned diagnostics without reporting `clean` on missing proof (from `lithe-core-rules`) |
+| `workbench.workspaceQuery.filterOutput` | Filter trailing operation console lines by level/substring within a 32 KiB UTF-8 budget (from `lithe-core-rules`) |
+| `workbench.workspaceQuery.pageOutput` | Page operation output with a SHA-256 prefix-bound cursor and 32 KiB UTF-8 slices (from `lithe-core-rules`) |
 | `terminal.authorizeProvider` | Recheck a selected installed row and current per-load grants (internal) |
 | `terminal.resolveProvider` | Select a complete terminal provider variant before authorization (internal) |
 | `terminal.parseLinkTarget` | Resolve terminal link candidates into file or external targets |
