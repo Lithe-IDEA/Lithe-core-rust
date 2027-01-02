@@ -1348,4 +1348,19 @@ class HostTest {
         }
     }
 
+    @Test
+    void documentCheckUsesCurrentContext() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        try {
+            CompletableFuture<Map<String, Object>> calling = backend.host().diagnostics()
+                    .checkDocument(CONTEXT, map("path", "src/a.c"));
+            Map<String, Object> req = nextRequest(host, "lithe/host/diagnostics/checkDocument");
+            assertEquals(map("context", CONTEXT, "path", "src/a.c"), req.get("params"));
+            host.send(map("id", req.get("id"), "result", map("verified", false)));
+            assertEquals(map("verified", false), value(calling));
+        } finally {
+            host.close();
+        }
+    }
 }

@@ -559,7 +559,28 @@ export function createHost(channel, callSignal, parentOperationId) {
       start: scoped(HOST_METHODS.testsStart),
       results: scoped(HOST_METHODS.testsResults),
     }),
+    operations: Object.freeze({
+      readOutput: scoped(HOST_METHODS.operationsReadOutput),
+      list: scoped(HOST_METHODS.operationsList),
+      stop: scoped(HOST_METHODS.operationsStop),
+    }),
+    diagnostics: Object.freeze({
+      read: scoped(HOST_METHODS.diagnosticsRead),
+      checkDocument: scoped(HOST_METHODS.diagnosticsCheckDocument),
+    }),
+    symbols: Object.freeze({
+      query: scoped(HOST_METHODS.symbolsQuery),
+    }),
+    build: Object.freeze({
+      inspect: scoped(HOST_METHODS.buildInspect),
+      reload: scoped(HOST_METHODS.buildReload),
+      setOption: scoped(HOST_METHODS.buildSetOption),
+      execute: scoped(HOST_METHODS.buildExecute),
+    }),
     run: Object.freeze({
+      listConfigurations: scoped(HOST_METHODS.runListConfigurations),
+      startConfiguration: scoped(HOST_METHODS.runStartConfiguration),
+      restartOperation: scoped(HOST_METHODS.runRestartOperation),
       ensureConfiguration: scoped(HOST_METHODS.runEnsureConfiguration),
     }),
     window: Object.freeze({

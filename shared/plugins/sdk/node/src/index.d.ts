@@ -735,8 +735,33 @@ export interface Host {
     start: Scoped<(({buildSystemID: string; root: string} & ({project?: string; target?: never} | {project: string; target: string})) | {runner: string; project?: string; data?: unknown; filters?: ('suite'|'case')[]}) & {suite?: string; case?: string; onFinish: string}, {runID: string}>;
     results: Scoped<{runID: string; offset?: number}, {tests: {project?: string; suite: string; case: string; status: string}[]; nextOffset?: number}>;
   };
-  /** Permission `run.start` (API-29): reuse or create a local configuration of this plugin's own declared `runConfigurationTypes`. */
+  readonly operations: {
+    list: ScopedOptional<Record<string, never>, Record<string, unknown>>;
+    readOutput: Scoped<{operationID: string} & ({cursor: string; tailLines?: never; level?: never; contains?: never} |
+      {cursor?: never; tailLines?: number; level?: 'error'|'warning'|'errorOrWarning'; contains?: string}), Record<string, unknown>>;
+    stop: Scoped<{operationID: string}, Record<string, unknown>>;
+  };
+  readonly diagnostics: {
+    read: ScopedOptional<{path?: string; severity?: 'all'|'error'|'warning'|'information'|'hint'; limit?: number}, Record<string, unknown>>;
+    checkDocument: Scoped<{path: string; limit?: number; waitMilliseconds?: number}, Record<string, unknown>>;
+  };
+  readonly symbols: {
+    query: Scoped<{limit?: number} & ({kind: 'workspace'; query: string} | {kind: 'document'; path: string} |
+      {kind: 'definition'|'references'; path: string; line: number; column: number}), Record<string, unknown>>;
+  };
+  readonly build: {
+    inspect: ScopedOptional<{instanceID?: string; projectID?: string; offset?: number; limit?: number;
+      section?: 'summary'|'projects'|'targets'|'modelTasks'|'declaredTasks'|'options'}, Record<string, unknown>>;
+    reload: Scoped<{instanceID: string}, Record<string, unknown>>;
+    setOption: Scoped<{instanceID: string; optionID: string; value: null|boolean|string|readonly string[]}, Record<string, unknown>>;
+    execute: Scoped<{instanceID: string; projectID?: string; userArguments?: readonly string[]; waitMilliseconds?: number} &
+      ({taskID: string; targetID?: string; modelTaskID?: never} | {modelTaskID: string; taskID?: never; targetID?: never}), Record<string, unknown>>;
+  };
   readonly run: {
+    listConfigurations: ScopedOptional<Record<string, never>, Record<string, unknown>>;
+    startConfiguration: Scoped<{configurationID: string; waitMilliseconds?: number}, Record<string, unknown>>;
+    restartOperation: Scoped<{operationID: string; waitMilliseconds?: number}, Record<string, unknown>>;
+    /** Permission `run.start` for this plugin's own declared run configuration types. */
     ensureConfiguration: Scoped<{
       type: string;
       buildSystemID?: string;

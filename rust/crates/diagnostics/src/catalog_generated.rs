@@ -131,32 +131,6 @@ pub static EVENTS: &[EventMetadata] = &[
         owner: "Lithe",
     },
     EventMetadata {
-        id: "app.ide.broker_failed",
-        channel: "app",
-        level: LogLevel::Error,
-        message: "IDE MCP broker stopped unexpectedly",
-        fields: &[
-            FieldMetadata { name: "error", field_type: FieldType::Error, required: true, description: "Fixed summary and stable failure category from app.ide.broker_failed; never error display text", reason: None },
-            FieldMetadata { name: "stage", field_type: FieldType::Token, required: true, description: "Controlled app.ide.broker_failed operation stage; excludes paths and peer input", reason: None },
-        ],
-        span: None,
-        rate: 60,
-        owner: "lithe-core",
-    },
-    EventMetadata {
-        id: "app.ide.connection_cleanup_failed",
-        channel: "app",
-        level: LogLevel::Warn,
-        message: "IDE MCP connection cleanup failed",
-        fields: &[
-            FieldMetadata { name: "error", field_type: FieldType::Error, required: true, description: "Fixed summary and stable failure category from app.ide.connection_cleanup_failed; never error display text", reason: None },
-            FieldMetadata { name: "stage", field_type: FieldType::Token, required: true, description: "Controlled app.ide.connection_cleanup_failed operation stage; excludes paths and peer input", reason: None },
-        ],
-        span: None,
-        rate: 60,
-        owner: "lithe-core",
-    },
-    EventMetadata {
         id: "app.indexing.rollback_failed",
         channel: "app",
         level: LogLevel::Warn,

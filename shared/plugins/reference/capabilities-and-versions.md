@@ -4,6 +4,8 @@
 
 ## 中文
 
+[工作区诊断、导航、构建与执行](../contract/v1/README.md#workspace-diagnostics-navigation-and-executions)沿用后端协议 0，逐方法检查授权和可用性。
+
 本页把插件会碰到的所有版本号放在一起：`pluginAPIVersion`、清单格式、各项能力、进程协议和文档格式。**各系列从 `0` 开始，已有 `1`、`2` 等版本按下表和目标宿主的实际支持选择；不要一律填 `0`。** 规范以 [`contract/v1/README.md`](../contract/v1/README.md) 的 [Versioning](../contract/v1/README.md#versioning)、[Capabilities](../contract/v1/README.md#capabilities)、[Host capabilities](../contract/v1/README.md#host-capabilities) 和 [Publishing](../contract/v1/README.md#publishing) 为准；本页与契约不一致时以契约为准，并请到 [Lithe-core-rust 的 Issues](https://github.com/Lithe-IDEA/Lithe-core-rust/issues) 反馈。
 
 Core 列以本仓库 `main` 上的 Core 源码为准（[`capabilities.rs`](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/crates/plugin-model/src/capabilities.rs) 的 `SUPPORTED_CAPABILITIES`，[`plugin-manifest/src/lib.rs`](https://github.com/Lithe-IDEA/Lithe-core-rust/blob/main/rust/crates/plugin-manifest/src/lib.rs) 的 `SUPPORTED_PLUGIN_API_VERSIONS`）；Lithe 桌面端列以桌面端的[声明与说明](https://github.com/1lck/Lithe-IDEA/blob/main/desktop/internal/pluginhost/pluginhost.go)为准。Core 能校验不等于宿主能运行：宿主未声明的能力不会提供给插件，市场按实际声明筛选版本。
@@ -130,6 +132,8 @@ Node.js SDK 0.5.0、Java SDK 0.5.0、Rust SDK 0.4.0 和 Go SDK v0.1.0 说的是�
 ---
 
 ## English
+
+[Workspace services](../contract/v1/README.md#workspace-diagnostics-navigation-and-executions) use backend 0 with per-method grants and discovery.
 
 This page puts every version number a plugin meets in one place: `pluginAPIVersion`, the manifest format, the capabilities, the process protocols, and the document formats. **Each series starts at `0`; choose existing `1`, `2`, or later entries from the table and the target host's actual support rather than forcing every value to `0`.** The normative text is [Versioning](../contract/v1/README.md#versioning), [Capabilities](../contract/v1/README.md#capabilities), [Host capabilities](../contract/v1/README.md#host-capabilities), and [Publishing](../contract/v1/README.md#publishing) in [`contract/v1/README.md`](../contract/v1/README.md). Where this page disagrees with the contract, the contract wins; please report it in the [Lithe-core-rust issues](https://github.com/Lithe-IDEA/Lithe-core-rust/issues).
 

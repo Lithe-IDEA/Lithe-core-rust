@@ -125,6 +125,8 @@ pub(crate) enum HostParams {
     RunEnsureConfiguration,
     /// Strict, bounded interactive, presentation and managed-network requests.
     Workflow,
+    /// Workspace-scoped inspections and actions with method-specific options.
+    WorkspaceService,
     /// Any object whose `context`, when present, is a well-formed
     /// reference. The service checks the rest and answers
     /// `plugin.host.invalidParams` or, for a field it does not know,
@@ -551,6 +553,84 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         params: HostParams::Tests { results: true },
     },
     HostMethod {
+        method: "lithe/host/operations/readOutput",
+        service: "operations",
+        permission: Some("operations.read"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/operations/list",
+        service: "operations",
+        permission: Some("operations.read"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/operations/stop",
+        service: "operations",
+        permission: Some("operations.stop"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/diagnostics/read",
+        service: "diagnostics",
+        permission: Some("diagnostics.read"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/diagnostics/checkDocument",
+        service: "diagnostics",
+        permission: Some("diagnostics.check"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/symbols/query",
+        service: "symbols",
+        permission: Some("symbols.read"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/build/inspect",
+        service: "build",
+        permission: Some("build.model.read"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/build/reload",
+        service: "build",
+        permission: Some("build.execute"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/build/setOption",
+        service: "build",
+        permission: Some("build.options.write"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/build/execute",
+        service: "build",
+        permission: Some("build.execute"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/run/listConfigurations",
+        service: "run",
+        permission: Some("run.configurations.read"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/run/startConfiguration",
+        service: "run",
+        permission: Some("run.configurations.execute"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
+        method: "lithe/host/run/restartOperation",
+        service: "run",
+        permission: Some("run.configurations.execute"),
+        params: HostParams::WorkspaceService,
+    },
+    HostMethod {
         method: "lithe/host/build/getOptions",
         service: "build",
         permission: Some("build.options.read"),
@@ -897,7 +977,9 @@ pub fn host_request(
             details: None,
         });
     }
-    if entry.params == HostParams::Workflow {
+    if entry.params == HostParams::WorkspaceService {
+        workspace_services::check_params(method, params.unwrap_or(&Value::Null))?;
+    } else if entry.params == HostParams::Workflow {
         workflow::check_params(method, params.unwrap_or(&Value::Null))?;
     } else {
         check_host_params(entry.params, params)?;

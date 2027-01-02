@@ -1094,3 +1094,21 @@ test('workspace.registerSearchProvider registers a provider and disposes its sub
     await host.close();
   }
 });
+
+test('workspace services attach only the current context reference', async () => {
+  const { backend, host } = await session();
+  for (const [name, params] of [
+    ['diagnostics/checkDocument', { path: 'src/a.c' }],
+    ['symbols/query', { kind: 'workspace', query: 'main' }],
+    ['operations/readOutput', { operationID: 'id', tailLines: 1 }],
+    ['build/inspect', { limit: 3 }],
+    ['run/listConfigurations', {}],
+  ]) {
+    const [service, action] = name.split('/');
+    const calling = backend.host[service][action](CONTEXT, params);
+    const request = await nextRequest(host, 'lithe/host/' + name);
+    assert.deepEqual(request.params, { ...params, context: CONTEXT });
+    host.send({ id: request.id, result: { available: false } });
+    assert.deepEqual(await calling, { available: false });
+  }
+});

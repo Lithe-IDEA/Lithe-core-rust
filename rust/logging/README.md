@@ -119,8 +119,8 @@ Viva 原生编辑器没有旧版网页编辑器与原生文档之间的同步等
 
 ## 八、辅助 crate
 
-- `rust/crates/git-host`、`rust/crates/ide-host` 和 `rust/crates/remote` 的客户端链接进 Core，各自通过 `failure_log` 模块交出失败事实，依赖方向保持不变。sink 未注入时只增加原子计数，不写 stderr。
-- Core 的 `rust/crates/core/src/runtime/helper_failures.rs` 是唯一的安装处。JSON dispatcher、独立 ACP FFI open、直接 IDE dispatcher 和 AskPass 入口在调用辅助 crate 前都经过它的 `Once`。sink 只转换标量字段，之后走相同的目录校验、脱敏和 256 条 Core 队列。这些事件的 owner 都是 `lithe-core`，错误只保留固定摘要和类别。
+- `rust/crates/git-host` 和 `rust/crates/remote` 的客户端链接进 Core，各自通过 `failure_log` 模块交出失败事实，依赖方向保持不变。sink 未注入时只增加原子计数，不写 stderr。
+- Core 的 `rust/crates/core/src/runtime/helper_failures.rs` 是唯一的安装处。JSON dispatcher、独立 ACP FFI open 和 AskPass 入口在调用辅助 crate 前都经过它的 `Once`。sink 只转换标量字段，之后走相同的目录校验、脱敏和 256 条 Core 队列。这些事件的 owner 都是 `lithe-core`，错误只保留固定摘要和类别。
 - 辅助 crate 的收尾只记录丢失数据、能力或清理结果的意外错误。已断开的连接、已退出的进程，以及远程关闭或取消时的 Disconnected、Timeout，在类型化辅助函数里豁免；ACP Cancel 的 InternalError 无法区分正常断连与序列化失败，按预期缺失豁免。转发 accept 与 bridge 失败可能逐连接发生，目录 rate 为 12；`rust/crates/remote/src/client/forward.rs` 在发送侧让每一族失败在进程内每 5 秒最多记录一条，并发转发连接也共用这个限制，正常断连不占日志配额。强制终止后进程仍未退出的最终超时保留 WARN。
 
 ## 九、目录遍历与清理事件
@@ -169,7 +169,7 @@ Rust 通过静态 `EVENTS`（按 ID 排序）和二分查找的 `event_by_id` �
 
 用法门禁 `scripts/logging/verify-log-usage.mjs` 目前不在仓库中。它原先扫描的 Swift 客户端已经删除，恢复时改为覆盖 Viva 桌面端的 Go 生产代码，由 [Lithe-IDEA#1802](https://github.com/1lck/Lithe-IDEA/issues/1802) 跟踪；恢复前不要把它列进检查步骤。下面是恢复后必须保持的规则，Go 的具体写法清单由 #1802 定义。
 
-门禁扫描 `rust/crates/core/src`、`rust/crates/git-host/src`、`rust/crates/ide-host/src`、`rust/crates/remote/src` 和桌面端的 Go 生产代码。排除 `rust/crates/remote/src/server/`、`rust/crates/remote/src/bin/` 和 `rust/crates/ide-host/src/bin/`：它们在远端主机或独立进程中运行，stderr 由宿主进程处理，以后单独迁移。
+门禁扫描 `rust/crates/core/src`、`rust/crates/git-host/src`、`rust/crates/remote/src` 和桌面端的 Go 生产代码。排除 `rust/crates/remote/src/server/` 和 `rust/crates/remote/src/bin/`：它们在远端主机或独立进程中运行，stderr 由宿主进程处理，以后单独迁移。
 
 门禁只扫描生产代码：词法上遮蔽注释和字符串内容，排除测试目录、`tests.rs`、文件名以 `_tests.rs` 或 `_test.go` 结尾的文件，以及明确标注 `#[cfg(test)]` 或 `#[cfg(all(test, …))]` 的项。它只检查列出的直接写法，不跨文件追踪别名或动态调用。规则分两类：
 

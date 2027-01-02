@@ -1944,3 +1944,21 @@ fn staged_changes_list_the_next_commit() {
     assert_eq!(code(changes), "sdk.host.invalidResult");
     session.close();
 }
+
+#[test]
+fn document_check_uses_current_context() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let calling = background(move || {
+        host.diagnostics()
+            .check_document(&context(), json!({"path":"src/a.c"}))
+    });
+    let request = session.take("lithe/host/diagnostics/checkDocument");
+    assert_eq!(
+        request["params"],
+        json!({"context":context().to_value(),"path":"src/a.c"})
+    );
+    session.reply(&request, json!({"verified": false}));
+    assert_eq!(done(&calling).unwrap(), json!({"verified": false}));
+}

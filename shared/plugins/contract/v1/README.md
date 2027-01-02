@@ -9836,6 +9836,82 @@ A thrown error, timeout or cancellation has its own terminal outcome without inv
 per-case statuses. Permission, ownership, result paging and editor refresh follow the
 same rules as build-backed sessions.
 
+### Workspace diagnostics, navigation and executions
+
+These optional backend 0 methods are relative to `lithe/host/`. Probe each
+method with `getCapabilities`. Each needs the indicated manifest permission
+plus a live, trusted, local single-folder workspace. Discover its
+`{contextID,generation}` with `workspace.metadata` and send exactly that
+reference as `context` on **every** request. No method accepts a root, raw
+language-server request, executable, environment or working directory. They
+operate on the user's existing project resources, including contributions of
+other plugins. An older host can reject unknown manifest permissions or omit
+methods. Never fall back to an unscoped call. The same bounds apply on macOS,
+Windows and Linux.
+
+The following table lists **additional** fields. A question mark marks optional
+input. IDs are opaque nonblank strings. Strings are at most 4096 UTF-8 bytes
+without control characters. Paths are slash-separated files under the root,
+without empty, dot or parent components. Positions are one-based lines and
+one-based UTF-16 columns. Positive positions and nonnegative offsets fit in a
+signed 32-bit integer. `limit` is 1–100 (default 20), `waitMilliseconds` is
+0–5000. Token lists have up to 256 nonempty strings.
+
+| Method | Permission | Additional parameters | Result |
+| --- | --- | --- | --- |
+| `diagnostics/read` | `diagnostics.read` | `path?`, `severity?` (error by default, warning, information, hint or all), `limit?` | `{diagnostics,state,verified:false,truncated}`. State is snapshot, building or unavailable. No build is triggered. |
+| `diagnostics/checkDocument` | `diagnostics.check` | `path`, `limit?`, `waitMilliseconds?` (default 2000) | `{scope:"document",state,verified,documentVersion?,diagnostics,truncated}`. See verification below. |
+| `symbols/query` | `symbols.read` | `kind`, `limit?`. For definition or references add `path,line,column`. For document add `path`. For workspace add a nonblank `query` up to 128 characters. | `{locations,origin,truncated}` for positions or `{symbols,origin,truncated}` for names. Origin is languageServer or fileLocal (same-file approximation). |
+| `build/inspect` | `build.model.read` | `section?` (summary by default, projects, targets, modelTasks, declaredTasks, options), `instanceID?` (required for details), `projectID?` (projects, targets or modelTasks only), `offset?` (default 0), `limit?` | Summary `instances` with identities, loading flags and counts, or detail `items` with corresponding IDs and attributes. Both carry `selected,section,offset,hasMore,nextOffset?,truncated`. |
+| `build/reload` | `build.execute` | `instanceID` | `{instanceID,reloading:true}`. May run project code. |
+| `build/setOption` | `build.options.write` | `instanceID,optionID,value` (string, boolean, token list or null to reset) | `{instanceID,optionID,value,source,reloading}` read back after persistence. Only declared editable options. |
+| `build/execute` | `build.execute` | `instanceID`, one of `taskID` or `modelTaskID`, `projectID?`, `targetID?` (with `taskID` only), `userArguments?`, `waitMilliseconds?` | Starts an existing task: either a declared `taskID` or a loaded `modelTaskID` (never both; `modelTaskID` excludes `targetID`). Arguments are individual tokens. Returns an execution. |
+| `run/listConfigurations` | `run.configurations.read` | None | `{loading,configurations:[{configurationID,name,category,ready}]}`. No arguments or environment. |
+| `run/startConfiguration` | `run.configurations.execute` | `configurationID,waitMilliseconds?` | Starts an existing user configuration and returns its execution. |
+| `run/restartOperation` | `run.configurations.execute` | `operationID,waitMilliseconds?` | Restarts a retained terminal run under a new ID. |
+| `operations/list` | `operations.read` | None | `{operations}` with the latest retained execution, if any. |
+| `operations/readOutput` | `operations.read` | `operationID` and either `cursor?` or filters `tailLines?` (1–4000), `level?` (error, warning, errorOrWarning), `contains?` (up to 256 characters) | Execution with `output` plus `nextCursor,reset,hasMore` for pages or `truncated` for filters. Filters select recent matching text without inferring a build result. |
+| `operations/stop` | `operations.stop` | `operationID` | Requests cancellation of this exact execution and returns its state. |
+
+A location is `{path,line,column}`. A symbol adds `name,kind,depth`. A
+diagnostic adds `severity,message?,source?,code?`. Results preserve provider
+ordering and omit out-of-root locations. Code results and build pages have a
+32 KiB JSON budget. Console pages contain at most 32 KiB of UTF-8 text. A
+cursor from another execution or an evicted prefix resets to the retained
+start. Output and option values may contain private data. Avoid recording them
+in plugin logs. The usual host RPC result bound also applies.
+
+Document checks synchronize a clean, open document with disk and wait for
+versioned error diagnostics. They never overwrite unsaved edits. Only
+`clean` and `errors` are verified and carry the matched document version.
+`checking` includes pending updates and version mismatches. `unavailable`
+includes missing evidence, unsupported providers and closed files. Neither
+state, an empty snapshot, nor a truncated empty list proves compilation
+succeeded. A clean result applies only to one document.
+
+Executions have `operationID,state` and may include `label,configurationID,
+exitCode` (null until known). States are preparing, running, stopping,
+completed, failed and cancelled. Without a wait, builds return after reserving
+an execution and runs wait at most five seconds for launch. An explicit wait
+returns `finished`. A completed wait may also return `errorCount`, up to five
+`diagnostics`, `truncated` and `failureKind` (diagnostics, execution or
+cancelled). Missing diagnostics mean the provider supplied no structured
+evidence. Closing the project expires all IDs. A new execution replaces the
+previous one. Inspect the retained execution after a timeout before retrying
+any write.
+
+The host uses the standard errors `plugin.host.permissionDenied`,
+`plugin.host.invalidParams`, `plugin.host.unsupportedOption`,
+`plugin.host.limitExceeded`, `plugin.host.unavailable` and the workspace
+context errors above. A domain refusal is `{error:{code,message}}`. Codes
+include INVALID_ARGUMENTS, NOT_FOUND, NOT_SUPPORTED, NOT_READY, NOT_AVAILABLE,
+BUSY, PERMISSION_DENIED, WORKSPACE_CLOSED, OPERATION_EXPIRED, LAUNCH_FAILED, TIMEOUT and
+OPERATION_FAILED. Check the code before consuming fields. A wait timeout
+does not cancel or retry an execution.
+
+See the [request examples](fixtures/backend/workspace-services.json) and the
+[workspace service guide](../../guides/workspace-services.md).
+
 ### Run and debug sessions
 
 A backend can start a session that the host presents as its own: a Run session

@@ -410,7 +410,7 @@ public final class Host {
         return channel.capabilities();
     }
 
-    /** Accesses the calling plugin's effective build options and configuration changes. */
+    /** Accesses workspace build instances and the calling plugin's effective build options. */
     public Build build() {
         return build;
     }
@@ -457,7 +457,22 @@ public final class Host {
         return tests;
     }
 
-    /** Host-owned run configuration management ({@code run.start} permission, API-29). */
+    /** Access retained workspace executions. */
+    public Operations operations() {
+        return new Operations();
+    }
+
+    /** Access published workspace diagnostics and document checks. */
+    public WorkspaceDiagnostics diagnostics() {
+        return new WorkspaceDiagnostics();
+    }
+
+    /** Access workspace language indexes. */
+    public Symbols symbols() {
+        return new Symbols();
+    }
+
+    /** Workspace run configurations with separate grants per action. */
     public Run run() {
         return new Run();
     }
@@ -545,6 +560,26 @@ public final class Host {
     /** The local build configuration host service. Probe support before use. */
     public final class Build {
         private Build() {}
+
+        /** Read build summaries or a page of details. Requires {@code build.model.read}. */
+        public CompletableFuture<Map<String, Object>> inspect(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_BUILD_INSPECT, context, params);
+        }
+
+        /** Reload a known build instance. Requires {@code build.execute}. */
+        public CompletableFuture<Map<String, Object>> reload(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_BUILD_RELOAD, context, params);
+        }
+
+        /** Set or reset a declared build option. Requires {@code build.options.write}. */
+        public CompletableFuture<Map<String, Object>> setOption(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_BUILD_SET_OPTION, context, params);
+        }
+
+        /** Execute a declared task with an optional bounded wait. Requires {@code build.execute}. */
+        public CompletableFuture<Map<String, Object>> execute(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_BUILD_EXECUTE, context, params);
+        }
 
         /** Returns {@code { options }} for a declared system and slash-separated workspace-relative root. */
         public CompletableFuture<Map<String, Object>> getOptions(Map<String, ?> context, String systemId, String root) {
@@ -1023,7 +1058,52 @@ public final class Host {
         private Tests() {}
     }
 
-    /** Host-owned run configuration helpers ({@code run.start} permission, API-29). */
+    /** Access to retained workspace executions. */
+    public final class Operations {
+        private Operations() {}
+
+        /** Read a bounded page or matching output lines. Requires {@code operations.read}. */
+        public CompletableFuture<Map<String, Object>> readOutput(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_OPERATIONS_READ_OUTPUT, context, params);
+        }
+
+        /** List retained executions. Requires {@code operations.read}. */
+        public CompletableFuture<Map<String, Object>> list(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_OPERATIONS_LIST, context, params);
+        }
+
+        /** Stop an exact execution. Requires {@code operations.stop}. */
+        public CompletableFuture<Map<String, Object>> stop(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_OPERATIONS_STOP, context, params);
+        }
+    }
+
+    /** Access to published workspace diagnostics and document checks. */
+    public final class WorkspaceDiagnostics {
+        private WorkspaceDiagnostics() {}
+
+        /** Read published workspace diagnostics. Requires {@code diagnostics.read}. */
+        public CompletableFuture<Map<String, Object>> read(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_DIAGNOSTICS_READ, context, params);
+        }
+
+        /** Check a document against disk and versioned diagnostics. Requires {@code diagnostics.check}. */
+        public CompletableFuture<Map<String, Object>> checkDocument(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_DIAGNOSTICS_CHECK_DOCUMENT, context, params);
+        }
+    }
+
+    /** Access to workspace language indexes. */
+    public final class Symbols {
+        private Symbols() {}
+
+        /** Look up definitions, references, symbols or an outline. Requires {@code symbols.read}. */
+        public CompletableFuture<Map<String, Object>> query(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_SYMBOLS_QUERY, context, params);
+        }
+    }
+
+    /** Workspace run configurations with separate grants per action. */
     public final class Run {
         /**
          * Reuses or creates a local configuration of one of this plugin's own
@@ -1031,6 +1111,21 @@ public final class Host {
          */
         public CompletableFuture<Map<String, Object>> ensureConfiguration(Map<String, ?> context, Map<String, ?> params) {
             return scoped(Protocol.HOST_RUN_ENSURE_CONFIGURATION, context, params);
+        }
+
+        /** List existing configurations and readiness. Requires {@code run.configurations.read}. */
+        public CompletableFuture<Map<String, Object>> listConfigurations(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_RUN_LIST_CONFIGURATIONS, context, params);
+        }
+
+        /** Start a named configuration. Requires {@code run.configurations.execute}. */
+        public CompletableFuture<Map<String, Object>> startConfiguration(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_RUN_START_CONFIGURATION, context, params);
+        }
+
+        /** Restart a retained run. Requires {@code run.configurations.execute}. */
+        public CompletableFuture<Map<String, Object>> restartOperation(Map<String, ?> context, Map<String, ?> params) {
+            return scoped(Protocol.HOST_RUN_RESTART_OPERATION, context, params);
         }
 
         private Run() {}

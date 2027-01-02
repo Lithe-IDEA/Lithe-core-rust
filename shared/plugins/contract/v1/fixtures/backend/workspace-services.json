@@ -1,0 +1,153 @@
+[
+  {
+    "method": "lithe/host/operations/readOutput",
+    "permission": "operations.read",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "operationID": "op-1",
+      "tailLines": 10
+    }
+  },
+  {
+    "method": "lithe/host/operations/list",
+    "permission": "operations.read",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      }
+    }
+  },
+  {
+    "method": "lithe/host/operations/stop",
+    "permission": "operations.stop",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "operationID": "op-1"
+    }
+  },
+  {
+    "method": "lithe/host/diagnostics/read",
+    "permission": "diagnostics.read",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "severity": "error"
+    }
+  },
+  {
+    "method": "lithe/host/diagnostics/checkDocument",
+    "permission": "diagnostics.check",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "path": "src/a.c",
+      "waitMilliseconds": 0
+    }
+  },
+  {
+    "method": "lithe/host/symbols/query",
+    "permission": "symbols.read",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "kind": "definition",
+      "path": "src/a.c",
+      "line": 1,
+      "column": 2
+    }
+  },
+  {
+    "method": "lithe/host/build/inspect",
+    "permission": "build.model.read",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "section": "projects",
+      "instanceID": "b"
+    }
+  },
+  {
+    "method": "lithe/host/build/reload",
+    "permission": "build.execute",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "instanceID": "b"
+    }
+  },
+  {
+    "method": "lithe/host/build/setOption",
+    "permission": "build.options.write",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "instanceID": "b",
+      "optionID": "opt",
+      "value": null
+    }
+  },
+  {
+    "method": "lithe/host/build/execute",
+    "permission": "build.execute",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "instanceID": "b",
+      "taskID": "t",
+      "waitMilliseconds": 5
+    }
+  },
+  {
+    "method": "lithe/host/run/listConfigurations",
+    "permission": "run.configurations.read",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      }
+    }
+  },
+  {
+    "method": "lithe/host/run/startConfiguration",
+    "permission": "run.configurations.execute",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "configurationID": "cfg"
+    }
+  },
+  {
+    "method": "lithe/host/run/restartOperation",
+    "permission": "run.configurations.execute",
+    "params": {
+      "context": {
+        "contextID": "context-1",
+        "generation": 1
+      },
+      "operationID": "op-1"
+    }
+  }
+]
