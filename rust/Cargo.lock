@@ -1072,7 +1072,6 @@ dependencies = [
  "lithe-theme",
  "serde",
  "serde_json",
- "sha2",
  "unicode-normalization",
 ]
 
@@ -1523,6 +1522,7 @@ dependencies = [
  "lithe-protocol",
  "serde",
  "serde_json",
+ "sha2",
  "url",
 ]
 

@@ -16,6 +16,8 @@
 
 - [#460](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/460) · [@Mucheen](https://github.com/Mucheen) · API-23、API-25（关联 [桌面 #3662](https://github.com/1lck/Lithe-IDEA/issues/3662)）。`diagnostics/read` 新增可选参数 `operationID`，允许在构建或运行超过 5 秒有界等待后按执行 ID 取回该次执行捕获的结构化编译错误（返回 `{operationID,state,exitCode,failureKind?,message?,errorCount,diagnostics,truncated}` 或 `OPERATION_EXPIRED`/`NOT_FOUND`）；`operations/list` 终态执行可选附带 `failureKind`、`errorCount`、`message` 摘要。省略 `operationID` 时原有工作区快照行为不变。沿用 `backend` 0、既有权限与错误码，无版本升版；四语 SDK 同步更新说明与类型/单元测试。
 
+- API-28（关联 [桌面 #3706](https://github.com/1lck/Lithe-IDEA/pull/3706)）。[`processView`](../contract/v1/README.md#process-views) 连接上新增宿主消息 `find`（可选 `replace`）：用户在[自定义编辑器](../contract/v1/README.md#custom-editors)里使用查找或替换的快捷键、菜单或命令时，宿主通知插件打开自己的查找栏。只发给 `ui.customEditors` 的 `processView`，没有应答。双方忽略不认识的 `type`，旧宿主不发送，旧插件不受影响。没有新增方法、权限、错误码或能力版本。
+
 - [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) · [@Mucheen](https://github.com/Mucheen) · API-22、API-23、API-25、API-29 · 为受信任的本地项目增加[诊断、代码导航、构建、运行和执行输出接口](../contract/v1/README.md#workspace-diagnostics-navigation-and-executions)。沿用后端协议 0，分别授权。
 
 - [#447](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/447) · [@WhiteZeek](https://github.com/WhiteZeek) · API-09、API-10（关联 [桌面 #3336](https://github.com/1lck/Lithe-IDEA/issues/3336)）。`editor/getSelections` 可返回 `supportsEditSelections`。`editor/applyEdits` 可同时提交编辑前后的主选区，供自定义编辑器在一次撤销中恢复文字和选区方向。省略两个字段时行为不变。权限、协议版本和错误码不变。

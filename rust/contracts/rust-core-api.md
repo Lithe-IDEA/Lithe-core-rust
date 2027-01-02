@@ -750,10 +750,6 @@ or removing a command fails until the table changes in the same commit.
 | `workbench.notifications.reduceReadState` | Apply one notification arrival or mark a window's history read; return bounded unread identities and the ready-to-render count (from `lithe-core-rules`) |
 | `workbench.workspaceSession.normalize` | Deduplicate and bound a window's open project list and resolve its active project tab (from `lithe-core-rules`) |
 | `workbench.workspaceSession.planRestore` | Decide which saved project tabs to reopen at startup after checking launch overrides and existing directories (from `lithe-core-rules`) |
-| `workbench.workspaceQuery.project` | Project workspace diagnostics, symbols or locations into 1-based UTF-16 coordinates within a 32 KiB JSON budget (from `lithe-core-rules`) |
-| `workbench.workspaceQuery.checkDocument` | Evaluate verified single-document check status against disk and versioned diagnostics without reporting `clean` on missing proof (from `lithe-core-rules`) |
-| `workbench.workspaceQuery.filterOutput` | Filter trailing operation console lines by level/substring within a 32 KiB UTF-8 budget (from `lithe-core-rules`) |
-| `workbench.workspaceQuery.pageOutput` | Page operation output with a SHA-256 prefix-bound cursor and 32 KiB UTF-8 slices (from `lithe-core-rules`) |
 | `terminal.authorizeProvider` | Recheck a selected installed row and current per-load grants (internal) |
 | `terminal.resolveProvider` | Select a complete terminal provider variant before authorization (internal) |
 | `terminal.parseLinkTarget` | Resolve terminal link candidates into file or external targets |
@@ -10924,6 +10920,50 @@ registration is permitted. See [fixtures](../fixtures/application/file-associati
 
 ## Plugin workflow projections (`plugins.workflow`)
 
+The [workspace query fixtures](../fixtures/plugins/workspace-queries.json) cover
+private native projections of already authorized workspace requests.
+
+- `workspaceExecutionWait` takes `{kind,waitMilliseconds?}`. A build returns at
+  reservation, a run waits up to 5000 ms for launch, and an explicit 0–5000 ms
+  selects completion. The host waits on the returned `until` event for at most
+  `milliseconds` and includes `finished` for explicit waits.
+- `workspaceOutputWindow` takes `{operationID,first,length,cursor?}` for up to
+  4 MiB of immutable completed lines including LF. It returns `offset,size,reset`.
+  Send `workspaceOutputPage` the same identity, first sequence and length, the
+  offset and the requested `text` (drop a partial UTF-8 character at the end of
+  the three-byte lookahead). Core returns `output,nextCursor,hasMore`. The UTF-8
+  payload is at most 32 KiB. Cursors bind the execution, first sequence and offset.
+- `workspaceOutputFilter` takes `{lines,level?,contains?,tailLines?,newer?,evicted?}`.
+  Pass batches of complete lines in chronological order, newest batch first,
+  carrying the last `output` as `newer`. Stop on `truncated` or the oldest batch.
+  Set `evicted` on that batch for a console with discarded history. Matches are
+  case insensitive and keep the latest 32 KiB at UTF-8 boundaries.
+- `workspaceBuildPage` takes `{selected,status?,section?,projectID?,offset?,limit?,
+  rows,more?,previous?}`. Send at most 128 identity rows of one section per call.
+  `status` contains `loaded,loading,failed,running` for summaries. Pass `previous`
+  unchanged to the next batch when returned. Filtering precedes the offset. The
+  final response includes at most 20 rows by default (1–100) within 32 KiB of
+  encoded JSON. A single oversized row produces an empty truncated page with an
+  advancing offset. The host never forwards intermediate progress to a backend.
+- `workspaceQueryProject` takes `{kind,path?,severity?,limit?,available?,building?,
+  languageServer?,truncated?,reserveBytes?,items}` (up to 1000 candidate items,
+  0-based lines and UTF-16 columns). `kind` is `diagnostics`,
+  `operationDiagnostics`, `definition`, `references`, `document` or `workspace`.
+  Core validates relative workspace paths, converts coordinates to 1-based,
+  deduplicates locations and symbols in provider order, filters diagnostics by
+  `path` and `severity`, and enforces `limit` (1–100, default 20) and the 32 KiB
+  encoded JSON budget (`reserveBytes` reserves up to 16 KiB of operation status
+  header bytes for `operationDiagnostics`). Malformed or out-of-root items are
+  dropped and mark `truncated`.
+- `workspaceDocumentCheck` takes `{path,limit?,available?,pending?,building?,
+  diskMatches?,documentVersion?,diagnosticVersion?,truncated?,items}` and returns
+  `{scope:"document",state,verified,documentVersion?,diagnostics,truncated}`.
+  Core projects error diagnostics for `path` under the 32 KiB JSON budget and
+  returns `clean` or `errors` (`verified:true` with `documentVersion`) only when
+  `!pending && !building && available && diskMatches && documentVersion > 0 &&
+  documentVersion == diagnosticVersion`; truncated or invalid-item-dropped empty
+  evidence falls back to `unavailable` and never reports `clean`.
+
 `operation:"prepare"` takes `{method,params,manifest?}` and returns strictly checked params
 and `{textBytes,httpHeaderBytes,outputLines,outputBytes,resources}` limits. Network and
 preview defaults, resource preview types and status command declarations are resolved
@@ -10942,38 +10982,3 @@ retained history. Unknown operations/fields and malformed projection input fail
 with `invalid_request`. This hot path is excluded from request tracing; its text
 may contain secrets. Public backend methods and lifecycle are specified in the
 [plugin contract](../../shared/plugins/contract/v1/README.md#workflow-host-methods).
-
-## Workspace query projection, document check and output paging (`workbench.workspaceQuery.*`)
-
-These pure, synchronous rules live in `rust/crates/core-rules` and share the
-[workspace query fixtures](../fixtures/workbench/workspace-query-v1.json). Hosts supply
-bounded observations from live editor, language-server, build and console state; Core owns
-coordinate conversion, deduplication, verification state rules, byte budgets and cursor binding.
-
-- `workbench.workspaceQuery.project` accepts `{kind, path?, severity?, limit?, truncated?,
-  available?, building?, languageServer?, items}` (`kind` is `diagnostics`, `checkDocument`,
-  `symbols`, `outline`, `definition` or `references`; `limit` is `1..=100`, default `20`;
-  at most `4096` items). Internal zero-based lines and UTF-16 columns are converted to one-based
-  positions; out-of-root paths, negative positions and non-matching diagnostics are omitted and
-  mark `truncated: true`; symbols and navigation locations deduplicate by
-  `(path, name, line, column)` while preserving provider order; rows stop before exceeding the
-  `32 KiB - 256 B` JSON byte budget. Diagnostic queries return `{diagnostics, state, verified: false,
-  truncated}` (`building`, `unavailable` or `snapshot`); symbol/outline queries return
-  `{symbols, origin: "languageServer", truncated}`; navigation queries return
-  `{locations, origin: "languageServer" | "fileLocal", truncated}`.
-- `workbench.workspaceQuery.checkDocument` accepts `{path, limit?, truncated?, available?,
-  building?, pending?, documentVersion?, diagnosticVersion?, diskMatches?, items}` and returns
-  `{scope: "document", state, verified, documentVersion?, diagnostics, truncated}`. Only
-  `clean` and `errors` set `verified: true` and carry `documentVersion`. A document is `clean`
-  only when `available` and `diskMatches` are true, `pending` and `building` are false,
-  `documentVersion > 0` equals `diagnosticVersion`, `items` is empty and `truncated` is false;
-  truncated or missing evidence never reports `clean`.
-- `workbench.workspaceQuery.filterOutput` accepts `{lines, tailLines?, level?, contains?}`
-  (`tailLines <= 4000`, `lines.len() <= 65536`, `contains <= 256` scalar values; `level` is
-  `error`, `warning` or `errorOrWarning`) and selects matching trailing lines in reverse within
-  a `32 KiB` UTF-8 character-boundary budget, returning `{output, truncated}`.
-- `workbench.workspaceQuery.pageOutput` accepts `{operationID, output, cursor?}` (`output <= 8 MiB`,
-  `cursor <= 128` bytes) and returns `{output, nextCursor, reset, hasMore}`. Cursors have the
-  form `<byteOffset>:<sha256(operationID + "\0" + output[..byteOffset])>`. A non-empty cursor
-  from another execution or an evicted prefix resets to byte `0` with `reset: true`; each page
-  is capped at `32 KiB` on a UTF-8 character boundary.

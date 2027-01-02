@@ -608,18 +608,6 @@ fn dispatch(
         CoreCommand::WorkbenchWorkspaceSessionPlanRestore => {
             rules_response(id, "workbench.workspaceSession.planRestore", parsed.payload)
         }
-        CoreCommand::WorkbenchWorkspaceQueryProject => {
-            rules_response(id, "workbench.workspaceQuery.project", parsed.payload)
-        }
-        CoreCommand::WorkbenchWorkspaceQueryCheckDocument => {
-            rules_response(id, "workbench.workspaceQuery.checkDocument", parsed.payload)
-        }
-        CoreCommand::WorkbenchWorkspaceQueryFilterOutput => {
-            rules_response(id, "workbench.workspaceQuery.filterOutput", parsed.payload)
-        }
-        CoreCommand::WorkbenchWorkspaceQueryPageOutput => {
-            rules_response(id, "workbench.workspaceQuery.pageOutput", parsed.payload)
-        }
         CoreCommand::TerminalAuthorizeProvider => plugin_response(
             id,
             parsed.payload,
