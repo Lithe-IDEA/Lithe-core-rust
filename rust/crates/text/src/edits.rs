@@ -35,7 +35,7 @@ pub struct TextResponse {
     pub text: String,
 }
 
-/// Applies non-overlapping edits from the end of the document toward the start.
+/// Applies non-overlapping edits in one pass over the document.
 ///
 /// Validation and ordering are shared with `editor.planTextEdits` through
 /// [`plan_replacements`]; only the position policy differs (LSP wire
@@ -64,11 +64,25 @@ pub fn apply_text_edits(request: ApplyTextEditsRequest) -> Result<TextResponse, 
             }
         })?;
 
-    let mut text = request.text;
-    for replacement in replacements.into_iter().rev() {
-        text.replace_range(replacement.start..replacement.end, &replacement.text);
+    Ok(TextResponse {
+        text: replace_all(&request.text, &replacements),
+    })
+}
+
+/// Copies `text` with the planned replacements, which are sorted and do not overlap. Replacing
+/// them in place would move the rest of the document once per edit.
+fn replace_all(text: &str, replacements: &[PlannedReplacement]) -> String {
+    let inserted: usize = replacements.iter().map(|edit| edit.text.len()).sum();
+    let removed: usize = replacements.iter().map(|edit| edit.end - edit.start).sum();
+    let mut result = String::with_capacity(text.len() - removed + inserted);
+    let mut copied = 0;
+    for edit in replacements {
+        result.push_str(&text[copied..edit.start]);
+        result.push_str(&edit.text);
+        copied = edit.end;
     }
-    Ok(TextResponse { text })
+    result.push_str(&text[copied..]);
+    result
 }
 
 /// How a position that does not name an exact code-unit boundary is treated.

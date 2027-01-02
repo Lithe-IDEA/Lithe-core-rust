@@ -246,3 +246,36 @@ fn text_edits_follow_shared_windows_fixture() {
         }
     }
 }
+
+#[test]
+fn text_edits_of_other_lengths_keep_the_text_between_them() {
+    let edit = |line: i64, start: i64, end: i64, text: &str| LspTextEdit {
+        range: LspRange {
+            start: LspPosition {
+                line,
+                utf16_column: start,
+            },
+            end: LspPosition {
+                line,
+                utf16_column: end,
+            },
+        },
+        new_text: text.to_string(),
+    };
+    // Out of order, with a deletion, adjacent edits, and two insertions at one position, which
+    // keep the order they were given in.
+    let response = apply_text_edits(ApplyTextEditsRequest {
+        text: "a😀b = old;\r\nold(old)\nend".to_string(),
+        edits: vec![
+            edit(2, 3, 3, "!"),
+            edit(1, 4, 7, ""),
+            edit(0, 7, 10, "renamed"),
+            edit(1, 0, 3, "longer"),
+            edit(1, 3, 3, "<1>"),
+            edit(1, 3, 3, "<2>"),
+            edit(0, 0, 0, "é"),
+        ],
+    })
+    .unwrap();
+    assert_eq!(response.text, "éa😀b = renamed;\r\nlonger<1><2>()\nend!");
+}
