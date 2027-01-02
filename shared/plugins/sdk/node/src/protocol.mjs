@@ -82,6 +82,7 @@ export const HOST_METHODS = Object.freeze({
   workspaceGetContext: 'lithe/host/workspace/getContext',
   workspaceGetFolders: 'lithe/host/workspace/getFolders',
   workspaceGetHostPaths: 'lithe/host/workspace/getHostPaths',
+  workspaceRetain: 'lithe/host/workspace/retain',
   workspaceRecentProjectsList: 'lithe/host/workspace/recentProjects.list',
   workspaceRecentProjectsEdit: 'lithe/host/workspace/recentProjects.edit',
   workspaceRecentProjectsSetCapacity: 'lithe/host/workspace/recentProjects.setCapacity',

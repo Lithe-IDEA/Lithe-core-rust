@@ -428,6 +428,13 @@ export interface Host {
     getContext(context: ContextReference, options?: HostRequestOptions): Promise<WorkspaceContext>;
     getFolders(context: ContextReference, options?: HostRequestOptions): Promise<{ folders: WorkspaceFolder[] }>;
     /**
+     * Acquires a workspace lease so the host keeps the backend alive across
+     * idle periods while the workspace remains open, until disposed or the
+     * context or session ends. Permission `workspace.metadata`, as a method
+     * grant of its own.
+     */
+    retain(context: ContextReference, options?: HostRequestOptions): Promise<Subscription>;
+    /**
      * The root folders of a `remote` context on the remote host, every root or
      * the `rootIDs` named, in that order. Permission `workspace.metadata`, as a
      * method grant of its own. A `local` context is `plugin.host.authorityUnsupported`.
@@ -1560,7 +1567,7 @@ export const HOST_ERRORS: Readonly<{
 /** Host request method names. */
 export const HOST_METHODS: Readonly<Record<
   | 'credentialsGet' | 'credentialsSet' | 'credentialsDelete' | 'getCapabilities' | 'subscriptionsDispose'
-  | 'workspaceListContexts' | 'workspaceGetContext' | 'workspaceGetFolders' | 'workspaceGetHostPaths'
+  | 'workspaceListContexts' | 'workspaceGetContext' | 'workspaceGetFolders' | 'workspaceGetHostPaths' | 'workspaceRetain'
   | 'workspaceReadDirectory'
   | 'workspaceStat' | 'workspaceReadFile' | 'workspaceWatch' | 'workspaceFindFiles' | 'workspaceFindText' | 'workspaceRegisterSearchProvider'
   | 'workspaceCreate' | 'workspaceRename' | 'workspaceCopy' | 'workspaceTrash'

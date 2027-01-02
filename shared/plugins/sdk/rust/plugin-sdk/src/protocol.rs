@@ -54,6 +54,7 @@ pub(crate) mod methods {
     pub const WORKSPACE_GET_CONTEXT: &str = "lithe/host/workspace/getContext";
     pub const WORKSPACE_GET_FOLDERS: &str = "lithe/host/workspace/getFolders";
     pub const WORKSPACE_GET_HOST_PATHS: &str = "lithe/host/workspace/getHostPaths";
+    pub const WORKSPACE_RETAIN: &str = "lithe/host/workspace/retain";
     pub const WORKSPACE_RECENT_PROJECTS_LIST: &str = "lithe/host/workspace/recentProjects.list";
     pub const WORKSPACE_RECENT_PROJECTS_EDIT: &str = "lithe/host/workspace/recentProjects.edit";
     pub const WORKSPACE_RECENT_PROJECTS_SET_CAPACITY: &str =

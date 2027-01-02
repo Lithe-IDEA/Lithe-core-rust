@@ -1014,6 +1014,17 @@ impl Workspace {
             .scoped(methods::WORKSPACE_GET_FOLDERS, context, Value::Null)
     }
 
+    /// Acquires a workspace lease so the host keeps the backend alive across
+    /// idle periods while the workspace remains open, until disposed or the
+    /// context or session ends. Permission `workspace.metadata`, as a method
+    /// grant of its own.
+    pub fn retain(&self, context: &WorkspaceContext) -> Result<Subscription, SdkError> {
+        self.host.subscribe(
+            methods::WORKSPACE_RETAIN,
+            with_context(context, Value::Null)?,
+        )
+    }
+
     /// The roots of a `remote` context on its remote host: `None` for every
     /// root, or 1-256 distinct root IDs. It needs the `workspace.metadata`
     /// permission; a local context fails with

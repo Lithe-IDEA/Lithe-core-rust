@@ -148,6 +148,7 @@
 | `lithe/host/workspace/getContext` | `{ context: { contextID, generation } }` | 完整上下文 |
 | `lithe/host/workspace/getFolders` | `{ context: { contextID, generation } }` | `{ folders }` |
 | `lithe/host/workspace/getHostPaths` | `{ context: { contextID, generation }, rootIDs? }` | `{ folders: [{ rootID, hostPath }] }`；只对远程上下文，单独授权 |
+| `lithe/host/workspace/retain` | `{ context: { contextID, generation } }` | `{ subscriptionID }`；为工作区申请保活租约，防止闲置回收后端，经 `subscriptions/dispose`、工作区关闭或会话结束释放，单独授权 |
 | `lithe/host/tools/resolve` | `{ tool, context? }` | `{ executable, home?, version?, environment }`；清单 `requiresTools` 里某个工具的安装，供后端自己启动，每次启动前重新查询 |
 
 页面调用后端函数时，宿主会按页面所在窗口填好上下文：后端在 `lithe/function/invoke` 的
@@ -491,6 +492,7 @@ Common requests:
 | `lithe/host/workspace/getContext` | `{ context: { contextID, generation } }` | The full context |
 | `lithe/host/workspace/getFolders` | `{ context: { contextID, generation } }` | `{ folders }` |
 | `lithe/host/workspace/getHostPaths` | `{ context: { contextID, generation }, rootIDs? }` | `{ folders: [{ rootID, hostPath }] }`; remote contexts only, granted on its own |
+| `lithe/host/workspace/retain` | `{ context: { contextID, generation } }` | `{ subscriptionID }`; acquires a workspace keepalive lease so the host does not idle-stop the backend while the workspace stays open, released by `subscriptions/dispose`, context close, or session end, granted on its own |
 | `lithe/host/tools/resolve` | `{ tool, context? }` | `{ executable, home?, version?, environment }`; where a tool of the manifest's `requiresTools` is installed, for a backend that starts it itself; ask again before each start |
 
 When a page calls a backend function, the host fills in the context of the page's window: the backend receives `{ contextID, generation }`

@@ -660,6 +660,22 @@ public final class Host {
             return scoped(Protocol.HOST_WORKSPACE_GET_FOLDERS, context, null);
         }
 
+        /**
+         * Acquires a workspace lease so the host keeps the backend alive across
+         * idle periods while the workspace remains open, until disposed or the
+         * context or session ends. Permission {@code workspace.metadata}, as a
+         * method grant of its own.
+         */
+        public CompletableFuture<Subscription> retain(Map<String, ?> context) {
+            Map<String, Object> message;
+            try {
+                message = withContext(context, null);
+            } catch (PluginSdkError error) {
+                return failed(error);
+            }
+            return channel.subscribe(Protocol.HOST_WORKSPACE_RETAIN, message, null, scope);
+        }
+
         /** Every root of a {@code remote} context on its remote host; see {@link #getHostPaths(Map, List)}. */
         public CompletableFuture<List<HostFolder>> getHostPaths(Map<String, ?> context) {
             return getHostPaths(context, null);
