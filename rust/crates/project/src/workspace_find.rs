@@ -188,6 +188,9 @@ impl Search {
         let Some(text) = searchable_bytes_text(bytes) else {
             return Ok(());
         };
+        if !self.matcher.may_match_a_line(&text) {
+            return Ok(());
+        }
         for (index, line) in text.split('\n').enumerate() {
             check(self.deadline)?;
             let line = line.strip_suffix('\r').unwrap_or(line);

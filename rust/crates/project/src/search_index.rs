@@ -1,14 +1,18 @@
 //! Incremental workspace search indexing with exact final-content matching.
 
+use crate::file_scan::{background_workers, scan_batch, scan_workers, MAX_SCAN_BATCH};
 use crate::files::{
     is_inside_nested_linked_worktree, relative_path, visible_children, VisibilityRules,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use lithe_workspace::{self as workspace, fs};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
+
+mod postings;
+use postings::{unique_trigrams, FileTrigrams, Postings};
 
 /// A workspace-local search index shared by file search, Search Everywhere and
 /// Replace in Files. The postings are file-level on purpose: the final matcher
@@ -18,7 +22,7 @@ pub(crate) struct WorkspaceSearchIndex {
     files: Vec<Option<IndexedFile>>,
     free_ids: Vec<u32>,
     path_to_id: HashMap<String, u32>,
-    postings: HashMap<u32, Vec<u32>>,
+    postings: Postings,
     names_only: bool,
     max_file_bytes: u64,
 }
@@ -26,7 +30,6 @@ pub(crate) struct WorkspaceSearchIndex {
 /// Searchable file contents stored under a stable numeric ID.
 pub(crate) struct IndexedFile {
     pub(crate) path: String,
-    trigrams: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,23 +353,44 @@ impl WorkspaceSearchIndex {
         if let Some(policy) = &policy {
             policy.prefetch_git_answers(rules)?;
         }
-        collect_files(root, root, rules, &mut paths, policy.as_deref())?;
-        let mut index = Self {
-            files: Vec::new(),
-            free_ids: Vec::new(),
-            path_to_id: HashMap::with_capacity(paths.len()),
-            postings: HashMap::new(),
-            names_only,
-            max_file_bytes: rules.max_file_bytes,
+        // Somebody may wait for the names, while the contents are read ahead.
+        let workers = if names_only {
+            scan_workers()
+        } else {
+            background_workers()
         };
-        for path in paths {
+        collect_files(root, root, rules, &mut paths, policy.as_deref(), workers)?;
+        let mut files = Vec::with_capacity(paths.len());
+        let mut path_to_id = HashMap::with_capacity(paths.len());
+        let postings = Postings::default();
+        for batch in paths.chunks(MAX_SCAN_BATCH) {
             lithe_protocol::cancellation::check()?;
             if let Some(policy) = &policy {
                 policy.check()?;
             }
-            let relative = relative_path(&path, root);
-            index.add_file(&path, relative);
+            let first = u32::try_from(files.len()).expect("search index is too large");
+            if !names_only {
+                let trigrams = scan_batch(batch, workers, |path| {
+                    Ok(FileTrigrams::of(&read_text(path, rules.max_file_bytes)))
+                })?;
+                postings.append(first, &trigrams, workers)?;
+            }
+            for (id, path) in (first..).zip(batch) {
+                let path = relative_path(path, root);
+                // A folder lists each of its files once, so no path comes twice.
+                path_to_id.insert(path.clone(), id);
+                files.push(Some(IndexedFile { path }));
+            }
         }
+        postings.finish(workers)?;
+        let index = Self {
+            files,
+            free_ids: Vec::new(),
+            path_to_id,
+            postings,
+            names_only,
+            max_file_bytes: rules.max_file_bytes,
+        };
         if let Some(policy) = &policy {
             policy.check()?;
         }
@@ -377,24 +401,16 @@ impl WorkspaceSearchIndex {
         if let Some(existing) = self.path_to_id.get(&relative).copied() {
             self.remove_id(existing);
         }
-        let trigrams = if self.names_only {
-            Vec::new()
-        } else {
-            read_trigrams(path, self.max_file_bytes)
-        };
         let id = self
             .free_ids
             .pop()
             .unwrap_or_else(|| u32::try_from(self.files.len()).expect("search index is too large"));
-        for trigram in &trigrams {
-            let posting = self.postings.entry(*trigram).or_default();
-            if let Err(position) = posting.binary_search(&id) {
-                posting.insert(position, id);
-            }
+        if !self.names_only {
+            let text = read_text(path, self.max_file_bytes);
+            self.postings.replace(id, unique_trigrams(&text));
         }
         let file = Some(IndexedFile {
             path: relative.clone(),
-            trigrams,
         });
         let id_index = id as usize;
         if id_index == self.files.len() {
@@ -429,18 +445,13 @@ impl WorkspaceSearchIndex {
     }
 
     fn remove_id(&mut self, id: u32) {
-        let Some(file) = self.files.get_mut(id as usize).and_then(Option::take) else {
-            return;
-        };
-        for trigram in file.trigrams {
-            if let Some(posting) = self.postings.get_mut(&trigram) {
-                posting.retain(|value| *value != id);
-                if posting.is_empty() {
-                    self.postings.remove(&trigram);
-                }
+        let removed = self.files.get_mut(id as usize).and_then(Option::take);
+        if removed.is_some() {
+            if !self.names_only {
+                self.postings.replace(id, Vec::new());
             }
+            self.free_ids.push(id);
         }
-        self.free_ids.push(id);
     }
 
     fn has_descendant(&self, relative: &str) -> bool {
@@ -479,32 +490,13 @@ impl WorkspaceSearchIndex {
         if trigrams.is_empty() {
             return self.all_file_ids();
         }
-        let mut postings = Vec::with_capacity(trigrams.len());
-        for trigram in trigrams {
-            let Some(posting) = self.postings.get(&trigram) else {
-                return Vec::new();
-            };
-            postings.push(posting);
-        }
-        postings.sort_by_key(|posting| posting.len());
-        let mut candidates = postings[0]
-            .iter()
-            .copied()
-            .filter(|id| self.file(*id).is_some())
-            .collect::<Vec<_>>();
-        candidates.retain(|id| {
-            postings[1..]
-                .iter()
-                .all(|posting| posting.binary_search(id).is_ok())
-        });
-        candidates.sort_unstable();
-        candidates
+        self.postings.files_with_all(&trigrams)
     }
 
     pub(crate) fn stats(&self) -> SearchIndexStats {
         SearchIndexStats {
             file_count: self.files.iter().filter(|file| file.is_some()).count(),
-            posting_count: self.postings.values().map(Vec::len).sum(),
+            posting_count: self.postings.len(),
         }
     }
 }
@@ -539,83 +531,113 @@ pub(crate) fn canonicalize_with_missing_components(path: &Path) -> Option<PathBu
     Some(normalized)
 }
 
+/// One folder of the walk of [`collect_files`].
+#[derive(Default)]
+struct WalkedFolder {
+    /// Positions in the walk of the folders directly inside, in listing order.
+    folders: Vec<usize>,
+    files: Vec<PathBuf>,
+}
+
+/// Adds the searchable files under `path` to `files`: those of each folder after those of the
+/// folders inside it, in listing order.
+///
+/// The folders of one depth are read on `workers` threads. What to leave out is decided on this
+/// thread, which holds the cancellation scope and may have to ask Git.
 fn collect_files(
     root: &Path,
     path: &Path,
     rules: &VisibilityRules,
     files: &mut Vec<PathBuf>,
     policy: Option<&super::indexing::IndexingContext>,
+    workers: usize,
 ) -> Result<(), CoreError> {
+    let included = |path: &Path, is_directory: bool| -> Result<bool, CoreError> {
+        if is_directory && rules.is_delegated(path) {
+            return Ok(false);
+        }
+        let Some(policy) = policy else {
+            return Ok(true);
+        };
+        let relative = relative_path(path, root);
+        let reason = policy.search_reason(&relative, is_directory, rules.include_ignored)?;
+        Ok(reason.is_none())
+    };
+    // A linked folder is checked against the policy while it is listed.
+    let workers = if rules.follow_symlinks { 1 } else { workers };
     lithe_protocol::cancellation::check()?;
-    if rules.is_delegated(path) {
+    if !included(path, true)? {
         return Ok(());
     }
-    if let Some(policy) = policy {
-        if policy
-            .search_reason(&relative_path(path, root), true, rules.include_ignored)?
-            .is_some()
-        {
-            return Ok(());
-        }
-    }
-    let children = match visible_children(path, root, rules) {
-        Ok(listing) => listing.children,
-        Err(error)
-            if path != root
-                && matches!(
-                    error.code,
-                    ErrorCode::PermissionDenied | ErrorCode::WorkspaceNotFound
-                ) =>
-        {
-            // A transient/inaccessible descendant must not hide unrelated workspace results.
-            // Log only a workspace-relative path; root errors and cancellation still propagate.
-            lithe_diagnostics::core_events::directory_skipped(
-                "app.search.directory_skipped",
-                &relative_path(path, root),
-                &error.code,
-            );
-            return Ok(());
-        }
-        Err(error) => return Err(error),
-    };
-    for (child, is_directory) in children {
-        if is_directory {
-            collect_files(root, &child, rules, files, policy)?;
-        } else {
-            if let Some(policy) = policy {
-                if policy
-                    .search_reason(&relative_path(&child, root), false, rules.include_ignored)?
-                    .is_some()
-                {
-                    continue;
+    let mut walked = vec![WalkedFolder::default()];
+    let mut depth = vec![(0, path.to_path_buf())];
+    while !depth.is_empty() {
+        let mut next = Vec::new();
+        for batch in depth.chunks(MAX_SCAN_BATCH) {
+            let listings = scan_batch(batch, workers, |(_, folder)| {
+                Ok(visible_children(folder, root, rules).map(|listing| listing.children))
+            })?;
+            for ((at, folder), listing) in batch.iter().zip(listings) {
+                let children = match listing {
+                    Ok(children) => children,
+                    Err(error)
+                        if folder != root
+                            && matches!(
+                                error.code,
+                                ErrorCode::PermissionDenied | ErrorCode::WorkspaceNotFound
+                            ) =>
+                    {
+                        // A transient/inaccessible descendant must not hide unrelated workspace
+                        // results. Log only a workspace-relative path; root errors and
+                        // cancellation still propagate.
+                        lithe_diagnostics::core_events::directory_skipped(
+                            "app.search.directory_skipped",
+                            &relative_path(folder, root),
+                            &error.code,
+                        );
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                for (child, is_directory) in children {
+                    if !included(&child, is_directory)? {
+                        continue;
+                    }
+                    if is_directory {
+                        let folder = walked.len();
+                        walked[*at].folders.push(folder);
+                        next.push((folder, child));
+                        walked.push(WalkedFolder::default());
+                    } else {
+                        walked[*at].files.push(child);
+                    }
                 }
             }
-            files.push(child);
+        }
+        depth = next;
+    }
+    // Each folder comes up twice: first its folders go on top of it, then its files are taken.
+    let mut pending = vec![(0, false)];
+    while let Some((at, folders_done)) = pending.pop() {
+        if folders_done {
+            files.append(&mut walked[at].files);
+        } else {
+            pending.push((at, true));
+            pending.extend(
+                walked[at]
+                    .folders
+                    .iter()
+                    .rev()
+                    .map(|&folder| (folder, false)),
+            );
         }
     }
     Ok(())
 }
 
-fn read_trigrams(path: &Path, limit: u64) -> Vec<u32> {
-    crate::files::read_searchable_text_limit(path, limit)
-        .map(|text| unique_trigrams(&text))
-        .unwrap_or_default()
-}
-
-fn unique_trigrams(value: &str) -> Vec<u32> {
-    let normalized = value.to_lowercase();
-    let bytes = normalized.as_bytes();
-    let mut unique = HashSet::new();
-    for window in bytes.windows(3) {
-        unique.insert(encode_trigram(window));
-    }
-    let mut result = unique.into_iter().collect::<Vec<_>>();
-    result.sort_unstable();
-    result
-}
-
-fn encode_trigram(window: &[u8]) -> u32 {
-    (u32::from(window[0]) << 16) | (u32::from(window[1]) << 8) | u32::from(window[2])
+/// The text the index knows the file at `path` by; empty when it is no searchable text.
+fn read_text(path: &Path, limit: u64) -> String {
+    crate::files::read_searchable_text_limit(path, limit).unwrap_or_default()
 }
 
 fn search_anchor(query: &str, regular_expression: bool) -> Option<String> {
@@ -902,6 +924,39 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_on_several_threads_keeps_the_order_of_a_walk_folder_by_folder() {
+        let workspace = crate::test_support::temporary_root("parallel-walk");
+        for folder in 0..40 {
+            let inside = workspace.join(format!("f{folder:02}/inner{}", folder % 3));
+            fs::create_dir_all(&inside).unwrap();
+            fs::write(inside.join("B.txt"), "").unwrap();
+            fs::write(inside.join("a.txt"), "").unwrap();
+            fs::write(workspace.join(format!("f{folder:02}/own.txt")), "").unwrap();
+        }
+        fs::write(workspace.join("top.txt"), "").unwrap();
+        fn expected(folder: &Path, root: &Path, rules: &VisibilityRules, files: &mut Vec<PathBuf>) {
+            for (child, is_directory) in visible_children(folder, root, rules).unwrap().children {
+                if is_directory {
+                    expected(&child, root, rules, files);
+                } else {
+                    files.push(child);
+                }
+            }
+        }
+        let root = workspace.canonicalize().unwrap();
+        let rules = VisibilityRules::new(Vec::new(), Vec::new());
+        let mut one_by_one = Vec::new();
+        expected(&root, &root, &rules, &mut one_by_one);
+        assert_eq!(one_by_one.len(), 121);
+        for workers in [1, 4] {
+            let mut walked = Vec::new();
+            collect_files(&root, &root, &rules, &mut walked, None, workers).unwrap();
+            assert_eq!(walked, one_by_one);
+        }
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
     fn missing_descendants_are_skipped_but_root_and_cancellation_errors_propagate() {
         let root = crate::test_support::temporary_root("search-missing-descendant");
         let rules = VisibilityRules {
@@ -913,10 +968,10 @@ mod tests {
             hidden_file_patterns: vec![],
         };
         let mut paths = Vec::new();
-        assert!(collect_files(&root, &root.join("vanished"), &rules, &mut paths, None).is_ok());
+        assert!(collect_files(&root, &root.join("vanished"), &rules, &mut paths, None, 4).is_ok());
         assert!(paths.is_empty());
         assert!(matches!(
-            collect_files(&root, &root, &rules, &mut paths, None)
+            collect_files(&root, &root, &rules, &mut paths, None, 4)
                 .unwrap_err()
                 .code,
             ErrorCode::WorkspaceNotFound
@@ -925,7 +980,7 @@ mod tests {
         let _scope = lithe_protocol::cancellation::Scope::begin(Some(operation_id.clone()), None);
         assert!(lithe_protocol::cancellation::cancel(&operation_id));
         assert!(matches!(
-            collect_files(&root, &root.join("vanished"), &rules, &mut paths, None)
+            collect_files(&root, &root.join("vanished"), &rules, &mut paths, None, 4)
                 .unwrap_err()
                 .code,
             ErrorCode::Cancelled
@@ -992,7 +1047,7 @@ mod tests {
         };
         let mut paths = Vec::new();
         assert!(matches!(
-            collect_files(&blocked, &blocked, &rules, &mut paths, None)
+            collect_files(&blocked, &blocked, &rules, &mut paths, None, 4)
                 .unwrap_err()
                 .code,
             ErrorCode::PermissionDenied

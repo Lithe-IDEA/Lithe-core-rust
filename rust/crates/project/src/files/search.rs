@@ -2,10 +2,12 @@
 
 use super::*;
 use crate::contracts::SearchNameRange;
+use crate::file_scan::{scan_batch, scan_on_threads, scan_workers, MAX_SCAN_BATCH};
 use lithe_platform::paths::relative_path_contains;
 use lithe_platform::Platform;
 use lithe_text::{line_preview, Utf16Span};
-use lithe_workspace as workspace;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 /// Applies workspace matching to provider snapshots in one bounded request.
 pub fn search_text_batch(request: SearchTextBatchRequest) -> Result<serde_json::Value, CoreError> {
@@ -117,39 +119,58 @@ pub fn search_counts(
         ));
     }
     if !request.query.trim().is_empty() {
-        for id in index.all_file_ids() {
-            lithe_protocol::cancellation::check()?;
-            let Some(file) = index.file(id) else { continue };
+        let candidates = content_candidates(
+            &index,
+            request.query.trim(),
+            request.regular_expression,
+            &request.text_overrides,
+            aliases.is_empty(),
+        );
+        let folders = ScannedFolders::default();
+        // The matching lines of one file and the matches in them.
+        let scan = |id: u32| -> Result<(usize, usize), CoreError> {
+            let Some(file) = index.file(id) else {
+                return Ok((0, 0));
+            };
             let path = &file.path;
             if !scope_allows(&request.scope_paths, path)
                 || !file_mask_allows(&masks, path)
                 || !filters.allows(path)
             {
-                continue;
+                return Ok((0, 0));
             }
-            let Ok(absolute) = safe_relative_path(&root, path) else {
-                continue;
-            };
-            let text = request
-                .text_overrides
-                .get(path)
-                .map(String::as_str)
-                .or_else(|| aliases.get(&absolute).copied())
-                .map(str::to_owned)
-                .or_else(|| read_searchable_text_limit(&absolute, rules.max_file_bytes));
-            let Some(text) = text else { continue };
-            let mut count = 0;
-            for line in text.split('\n').map(line_content) {
-                lithe_protocol::cancellation::check()?;
-                let n = matcher.occurrence_count(line);
-                lines += usize::from(n > 0);
-                count += n;
+            let text = scanned_text(
+                &folders,
+                &root,
+                path,
+                &request.text_overrides,
+                &aliases,
+                rules.max_file_bytes,
+            );
+            let (mut lines, mut count) = (0, 0);
+            if let Some(text) = text.filter(|text| matcher.may_match_a_line(text)) {
+                for line in text.split('\n').map(line_content) {
+                    let found = matcher.occurrence_count(line);
+                    lines += usize::from(found > 0);
+                    count += found;
+                }
             }
-            if count > 0 {
-                files += 1;
-                occurrences += count;
-                if count_paths.contains(path) {
-                    file_occurrences.insert(path.clone(), count);
+            Ok((lines, count))
+        };
+        let workers = scan_workers();
+        for batch in candidates.chunks(MAX_SCAN_BATCH) {
+            for (&id, counts) in batch
+                .iter()
+                .zip(scan_batch(batch, workers, |&id| scan(id))?)
+            {
+                let (matching, count) = counts;
+                if count > 0 {
+                    files += 1;
+                    lines += matching;
+                    occurrences += count;
+                    if let Some(file) = index.file(id).filter(|f| count_paths.contains(&f.path)) {
+                        file_occurrences.insert(file.path.clone(), count);
+                    }
                 }
             }
         }
@@ -277,19 +298,13 @@ pub(crate) fn search_with_index(
 
     let mut content_matches = 0;
     let aliases = canonical_text_overrides(root, &request.text_overrides, request.follow_symlinks);
-    let mut candidates = if aliases.is_empty() {
-        index.candidate_ids(query, request.regular_expression)
-    } else {
-        // An alias may have no disk posting for a word present only in its editor snapshot.
-        index.all_file_ids()
-    };
-    for path in request.text_overrides.keys() {
-        if let Some(id) = index.id_for_path(path) {
-            if !candidates.contains(&id) {
-                candidates.push(id);
-            }
-        }
-    }
+    let mut candidates = content_candidates(
+        index,
+        query,
+        request.regular_expression,
+        &request.text_overrides,
+        aliases.is_empty(),
+    );
     if page.is_some() {
         candidates.sort_by_key(|id| index.file(*id).map(|file| file.path.as_str()));
     }
@@ -308,27 +323,18 @@ pub(crate) fn search_with_index(
         {
             return Ok(found);
         }
-        let Some((file, length)) = folders.file(root, path) else {
-            return Ok(found);
-        };
-        let text = request
-            .text_overrides
-            .get(path)
-            .map(String::as_str)
-            .or_else(|| aliases.get(&file).copied())
-            .map(str::to_owned)
-            .or_else(|| {
-                let limit = request.max_file_bytes.unwrap_or(MAX_SEARCH_FILE_SIZE);
-                match length {
-                    Some(length) => read_searchable_text_of_length(&file, length, limit),
-                    None => read_searchable_text_limit(&file, limit),
-                }
-            });
-        let Some(text) = text else {
+        let text = scanned_text(
+            &folders,
+            root,
+            path,
+            &request.text_overrides,
+            &aliases,
+            request.max_file_bytes.unwrap_or(MAX_SEARCH_FILE_SIZE),
+        );
+        let Some(text) = text.filter(|text| matcher.may_match_a_line(text)) else {
             return Ok(found);
         };
         for (index, line) in text.split('\n').map(line_content).enumerate() {
-            lithe_protocol::cancellation::check()?;
             if found.len() >= cap {
                 break;
             }
@@ -366,13 +372,7 @@ pub(crate) fn search_with_index(
     // read on several threads and their matches taken in the order of the files, which gives
     // what reading one file after the other gives. A workspace on another host is read through
     // the host this thread holds, one file after the other.
-    let workers = if workspace::current().is_some() {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(MAX_SCAN_WORKERS)
-    };
+    let workers = scan_workers();
     let mut batch_size = FIRST_SCAN_BATCH;
     let mut next = 0;
     'files: while next < candidates.len() {
@@ -381,7 +381,7 @@ pub(crate) fn search_with_index(
         let mut scanned = if threaded {
             lithe_protocol::cancellation::check()?;
             let cap = (limit - matches.len()).min(content_limit - content_matches);
-            scan_on_threads(batch, workers, |id| scan(id, cap))?.into_iter()
+            scan_on_threads(batch, workers, |&id| scan(id, cap))?.into_iter()
         } else {
             Vec::new().into_iter()
         };
@@ -406,56 +406,55 @@ pub(crate) fn search_with_index(
     Ok(SearchResponse { matches })
 }
 
-/// How many files a content search reads on its own thread before it reads on several.
-const FIRST_SCAN_BATCH: usize = 32;
-/// The most files read ahead of the page's budget: what one batch on several threads holds.
-const MAX_SCAN_BATCH: usize = 1024;
-/// More threads than this read no faster and leave none for the rest of the application.
-const MAX_SCAN_WORKERS: usize = 8;
-
-/// Runs `scan` for every id of `batch` on `workers` threads and returns the results in the
-/// order of `batch`. The threads hold no cancellation scope and no workspace host: the caller
-/// checks for cancellation between batches and reads a workspace on another host itself.
-fn scan_on_threads<T: Send>(
-    batch: &[u32],
-    workers: usize,
-    scan: impl Fn(u32) -> Result<T, CoreError> + Sync,
-) -> Result<Vec<T>, CoreError> {
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut results: Vec<Option<Result<T, CoreError>>> = Vec::new();
-    results.resize_with(batch.len(), || None);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&id) = batch.get(at) else {
-                            return done;
-                        };
-                        done.push((at, scan(id)));
-                    }
-                })
-            })
-            .collect();
-        for handle in handles {
-            match handle.join() {
-                Ok(done) => {
-                    for (at, result) in done {
-                        results[at] = Some(result);
-                    }
-                }
-                Err(panic) => std::panic::resume_unwind(panic),
-            }
+/// The files whose content may match `query`, in the order of their ids. The postings speak for
+/// the files on disk only, so each file with an editor snapshot is one of them as well.
+fn content_candidates(
+    index: &WorkspaceSearchIndex,
+    query: &str,
+    regular_expression: bool,
+    overrides: &BTreeMap<String, String>,
+    no_aliases: bool,
+) -> Vec<u32> {
+    if !no_aliases {
+        // An alias may have no disk posting for a word present only in its editor snapshot.
+        return index.all_file_ids();
+    }
+    let mut candidates = index.candidate_ids(query, regular_expression);
+    for id in overrides.keys().filter_map(|path| index.id_for_path(path)) {
+        if let Err(at) = candidates.binary_search(&id) {
+            candidates.insert(at, id);
         }
-    });
-    results
-        .into_iter()
-        .map(|result| result.expect("every file of the batch was scanned"))
-        .collect()
+    }
+    candidates
 }
 
+/// What a content search reads for the workspace file `path`: its editor snapshot, or the text
+/// on disk. `None` for a file that is no text, longer than `limit` or outside the workspace.
+fn scanned_text<'t>(
+    folders: &ScannedFolders,
+    root: &Path,
+    path: &str,
+    overrides: &'t BTreeMap<String, String>,
+    aliases: &HashMap<PathBuf, &'t str>,
+    limit: u64,
+) -> Option<Cow<'t, str>> {
+    let (file, length) = folders.file(root, path)?;
+    let shown = overrides
+        .get(path)
+        .map(String::as_str)
+        .or_else(|| aliases.get(&file).copied());
+    if let Some(shown) = shown {
+        return Some(Cow::Borrowed(shown));
+    }
+    match length {
+        Some(length) => read_searchable_text_of_length(&file, length, limit),
+        None => read_searchable_text_limit(&file, limit),
+    }
+    .map(Cow::Owned)
+}
+
+/// How many files a content search reads on its own thread before it reads on several.
+const FIRST_SCAN_BATCH: usize = 32;
 /// The preview of a content match's line and its matches in it, as every
 /// result row shows a line ([`line_preview`]), next to the matches in the line.
 fn content_preview(

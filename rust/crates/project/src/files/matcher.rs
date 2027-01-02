@@ -1,6 +1,7 @@
 //! Search path filters and the text matcher.
 
 use super::*;
+use std::borrow::Cow;
 
 /// Include/exclude fragments are compiled once and applied before page caps.
 pub(crate) struct SearchPathFilters {
@@ -116,56 +117,131 @@ pub(crate) fn file_mask_allows(masks: &[String], path: &str) -> bool {
 
 /// Literal or regular-expression search semantics compiled for repeated matches.
 pub(crate) struct Matcher {
-    plain_query: String,
-    regex: Option<Regex>,
+    kind: MatcherKind,
+}
+
+enum MatcherKind {
+    Regex(Regex),
+    Literal(Literal),
+}
+
+/// A literal query. Without `case_sensitive` it is found in the lowercase of a text, so the
+/// query is kept in lowercase too.
+struct Literal {
+    needle: String,
+    /// Finds `needle` with ASCII letters in either case unless `case_sensitive`. Compiled once,
+    /// it skips through a text many bytes at a time.
+    finder: Regex,
     case_sensitive: bool,
     whole_words: bool,
 }
 
-impl Matcher {
-    /// Counts occurrences without constructing replacement text.
-    pub(crate) fn occurrence_count(&self, text: &str) -> usize {
-        if let Some(regex) = &self.regex {
-            regex.find_iter(text).count()
+impl Literal {
+    fn new(query: &str, case_sensitive: bool, whole_words: bool) -> Result<Self, CoreError> {
+        let needle = if case_sensitive {
+            query.to_string()
         } else {
-            let haystack = if self.case_sensitive {
-                std::borrow::Cow::Borrowed(text)
-            } else {
-                std::borrow::Cow::Owned(text.to_lowercase())
-            };
-            let needle = if self.case_sensitive {
-                std::borrow::Cow::Borrowed(self.plain_query.as_str())
-            } else {
-                std::borrow::Cow::Owned(self.plain_query.to_lowercase())
-            };
-            if needle.is_empty() {
-                return 0;
-            }
-            haystack
-                .match_indices(needle.as_ref())
-                .filter(|(start, matched)| {
-                    !self.whole_words
-                        || (!haystack[..*start]
+            query.to_lowercase()
+        };
+        let finder = RegexBuilder::new(&regex::escape(&needle))
+            .unicode(false)
+            .case_insensitive(!case_sensitive)
+            // An escaped literal is as large as the query, which has no other limit.
+            .size_limit(usize::MAX)
+            .build()
+            .map_err(|error| {
+                CoreError::new(ErrorCode::InvalidRequest, "Invalid search query")
+                    .with_details(error.to_string())
+            })?;
+        Ok(Self {
+            needle,
+            finder,
+            case_sensitive,
+            whole_words,
+        })
+    }
+
+    /// The text `finder` reads in place of `text`: its lowercase, or `text` itself when the
+    /// finder treats it the same. The offsets of both are equal for an ASCII text.
+    fn folded<'t>(&self, text: &'t str) -> Cow<'t, str> {
+        if self.case_sensitive || text.is_ascii() {
+            Cow::Borrowed(text)
+        } else {
+            Cow::Owned(text.to_lowercase())
+        }
+    }
+
+    /// The matches in a text [`Literal::folded`] returned.
+    fn find_iter<'t>(&'t self, folded: &'t str) -> impl Iterator<Item = (usize, usize)> + 't {
+        self.finder
+            .find_iter(folded)
+            .map(|found| (found.start(), found.end()))
+            .filter(|(start, end)| {
+                // An empty query occurs nowhere.
+                start < end
+                    && (!self.whole_words
+                        || (!folded[..*start]
                             .chars()
                             .next_back()
                             .is_some_and(is_word_character)
-                            && !haystack[*start + matched.len()..]
-                                .chars()
-                                .next()
-                                .is_some_and(is_word_character))
-                })
-                .count()
+                            && !folded[*end..].chars().next().is_some_and(is_word_character)))
+            })
+    }
+
+    /// Finds literal matches in the original line, preserving UTF-8 boundaries.
+    fn match_ranges(&self, text: &str) -> Vec<(usize, usize)> {
+        let folded = self.folded(text);
+        let ranges = self.find_iter(&folded).collect::<Vec<_>>();
+        match folded {
+            Cow::Borrowed(_) => ranges,
+            // Lowercase expansions can change byte offsets relative to the original.
+            Cow::Owned(_) => original_ranges_for_lowercase_matches(text, &ranges),
         }
     }
+
+    /// See [`Matcher::may_match_a_line`].
+    fn may_match(&self, text: &str) -> bool {
+        if self.finder.is_match(text) {
+            return true;
+        }
+        if self.case_sensitive || text.is_ascii() {
+            return false;
+        }
+        // Only these two letters outside ASCII have ASCII in their lowercase.
+        if self.needle.is_ascii() && !text.contains('\u{130}') && !text.contains('\u{212A}') {
+            return false;
+        }
+        self.finder.is_match(&text.to_lowercase())
+    }
+}
+
+impl Matcher {
+    /// Whether a line of `text` may match. `false` is certain and takes one pass over the
+    /// whole text, so a file without a match is not split into lines.
+    pub(crate) fn may_match_a_line(&self, text: &str) -> bool {
+        match &self.kind {
+            // What an expression matches can depend on where the line starts and ends.
+            MatcherKind::Regex(_) => true,
+            MatcherKind::Literal(literal) => literal.may_match(text),
+        }
+    }
+
+    /// Counts occurrences without constructing replacement text.
+    pub(crate) fn occurrence_count(&self, text: &str) -> usize {
+        match &self.kind {
+            MatcherKind::Regex(regex) => regex.find_iter(text).count(),
+            MatcherKind::Literal(literal) => literal.find_iter(&literal.folded(text)).count(),
+        }
+    }
+
     /// Projects original byte ranges into the editor's UTF-16 coordinate space.
     pub(crate) fn content_ranges(&self, text: &str) -> Vec<crate::contracts::SearchNameRange> {
-        let ranges = if let Some(regex) = &self.regex {
-            regex
+        let ranges = match &self.kind {
+            MatcherKind::Regex(regex) => regex
                 .find_iter(text)
                 .map(|item| (item.start(), item.end()))
-                .collect::<Vec<_>>()
-        } else {
-            self.literal_match_ranges(text)
+                .collect::<Vec<_>>(),
+            MatcherKind::Literal(literal) => literal.match_ranges(text),
         };
         let (mut offset, mut units) = (0, 0);
         ranges
@@ -199,76 +275,23 @@ impl Matcher {
                         .with_details(error.to_string())
                 })?;
             Ok(Self {
-                plain_query: query.to_string(),
-                regex: Some(regex),
-                case_sensitive,
-                whole_words: false,
+                kind: MatcherKind::Regex(regex),
             })
         } else {
-            Ok(Self {
-                plain_query: query.to_string(),
-                regex: None,
-                case_sensitive,
-                whole_words,
+            Literal::new(query, case_sensitive, whole_words).map(|literal| Self {
+                kind: MatcherKind::Literal(literal),
             })
         }
     }
 
     pub(crate) fn matches(&self, text: &str) -> bool {
-        if let Some(regex) = &self.regex {
-            return regex.is_match(text);
-        }
-        let (haystack, needle) = if self.case_sensitive {
-            (text.to_string(), self.plain_query.clone())
-        } else {
-            (text.to_lowercase(), self.plain_query.to_lowercase())
-        };
-        if !self.whole_words {
-            return haystack.contains(&needle);
-        }
-        haystack.match_indices(&needle).any(|(start, _)| {
-            let end = start + needle.len();
-            let before = haystack[..start].chars().next_back();
-            let after = haystack[end..].chars().next();
-            !before.is_some_and(is_word_character) && !after.is_some_and(is_word_character)
-        })
-    }
-
-    /// Finds literal matches in the original line, preserving UTF-8 boundaries.
-    fn literal_match_ranges(&self, text: &str) -> Vec<(usize, usize)> {
-        let haystack = if self.case_sensitive {
-            text.to_string()
-        } else {
-            text.to_lowercase()
-        };
-        let needle = if self.case_sensitive {
-            self.plain_query.clone()
-        } else {
-            self.plain_query.to_lowercase()
-        };
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let ranges = haystack
-            .match_indices(&needle)
-            .filter_map(|(start, matched)| {
-                let end = start + matched.len();
-                if self.whole_words {
-                    let before = haystack[..start].chars().next_back();
-                    let after = haystack[end..].chars().next();
-                    if before.is_some_and(is_word_character) || after.is_some_and(is_word_character)
-                    {
-                        return None;
-                    }
-                }
-                Some((start, end))
-            })
-            .collect::<Vec<_>>();
-        // Lowercase expansions can change byte offsets relative to the original.
-        if self.case_sensitive {
-            ranges
-        } else {
-            original_ranges_for_lowercase_matches(text, &ranges)
+        match &self.kind {
+            MatcherKind::Regex(regex) => regex.is_match(text),
+            // An empty query matches every text, as an empty string is in each.
+            MatcherKind::Literal(literal) => {
+                literal.needle.is_empty()
+                    || literal.find_iter(&literal.folded(text)).next().is_some()
+            }
         }
     }
 
@@ -279,11 +302,14 @@ impl Matcher {
         replacement: &str,
         preserve_case: bool,
     ) -> (String, usize) {
-        if let Some(regex) = &self.regex {
-            let count = regex.find_iter(text).count();
-            return (regex.replace_all(text, replacement).into_owned(), count);
-        }
-        let ranges = self.literal_match_ranges(text);
+        let literal = match &self.kind {
+            MatcherKind::Regex(regex) => {
+                let count = regex.find_iter(text).count();
+                return (regex.replace_all(text, replacement).into_owned(), count);
+            }
+            MatcherKind::Literal(literal) => literal,
+        };
+        let ranges = literal.match_ranges(text);
         let mut result = String::with_capacity(text.len());
         let mut cursor = 0;
         for (start, end) in &ranges {
@@ -318,22 +344,25 @@ impl Matcher {
         let follows = |start: usize, end: usize| {
             start >= column_byte || (column_byte >= start && column_byte < end)
         };
-        let (start, end, value) = if let Some(regex) = &self.regex {
-            let captures = regex.captures_iter(text).find(|capture| {
-                capture
-                    .get(0)
-                    .is_some_and(|matched| follows(matched.start(), matched.end()))
-            })?;
-            let matched = captures.get(0)?;
-            let mut value = String::new();
-            captures.expand(replacement, &mut value);
-            (matched.start(), matched.end(), value)
-        } else {
-            let (start, end) = self
-                .literal_match_ranges(text)
-                .into_iter()
-                .find(|(start, end)| follows(*start, *end))?;
-            (start, end, replacement.to_string())
+        let (start, end, value) = match &self.kind {
+            MatcherKind::Regex(regex) => {
+                let captures = regex.captures_iter(text).find(|capture| {
+                    capture
+                        .get(0)
+                        .is_some_and(|matched| follows(matched.start(), matched.end()))
+                })?;
+                let matched = captures.get(0)?;
+                let mut value = String::new();
+                captures.expand(replacement, &mut value);
+                (matched.start(), matched.end(), value)
+            }
+            MatcherKind::Literal(literal) => {
+                let (start, end) = literal
+                    .match_ranges(text)
+                    .into_iter()
+                    .find(|(start, end)| follows(*start, *end))?;
+                (start, end, replacement.to_string())
+            }
         };
         Some(format!("{}{}{}", &text[..start], value, &text[end..]))
     }
@@ -436,13 +465,108 @@ pub(crate) fn line_content(line: &str) -> &str {
 
 /// Whether `text` has no NUL or other control characters besides tab, line feed, vertical tab, form feed, carriage return and ANSI escape.
 pub fn is_plain_text(text: &str) -> bool {
-    text.chars().all(|character| {
-        let value = character as u32;
-        value != 0
-            && !(value < 0x09 || (value > 0x0D && value < 0x20 && value != 0x1B) || value == 0x7F)
+    // Every excluded character is a single byte in UTF-8, and no byte of a longer character has
+    // its value. Blocks without an early exit are checked many bytes at a time.
+    text.as_bytes().chunks(4096).all(|block| {
+        !block.iter().fold(false, |found, &byte| {
+            found | (byte < 0x09) | (byte > 0x0D && byte < 0x20 && byte != 0x1B) | (byte == 0x7F)
+        })
     })
 }
 
 fn is_word_character(character: char) -> bool {
     character.is_ascii_alphanumeric() || character == '_' || character == '$'
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The matches the definition of a literal search gives, as byte ranges of the folded text.
+    fn expected(text: &str, query: &str, case: bool, words: bool) -> Vec<(usize, usize)> {
+        let (text, query) = if case {
+            (text.to_string(), query.to_string())
+        } else {
+            (text.to_lowercase(), query.to_lowercase())
+        };
+        text.match_indices(&query)
+            .map(|(start, found)| (start, start + found.len()))
+            .filter(|&(start, end)| {
+                let before = text[..start].chars().next_back();
+                let after = text[end..].chars().next();
+                !words
+                    || !(before.is_some_and(is_word_character)
+                        || after.is_some_and(is_word_character))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn literal_matches_follow_the_lowercase_of_the_text() {
+        let texts = [
+            "",
+            "Value value VALUE value1 _value $value",
+            "aaaa AAAA",
+            "a.b(c) A.B(C) axb",
+            "\u{212A}elvin kelvin \u{130}stanbul istanbul i\u{307}",
+            "\u{3A3}\u{3AF}\u{3C3}\u{3C5}\u{3C6}\u{3BF}\u{3C2} \u{17F}low slow STRASSE stra\u{DF}e",
+            "中文 Value 查找中文，é É",
+        ];
+        let queries = [
+            "value", "Value", "aa", "a.b(", "k", "K", "i", "\u{130}", "\u{307}", "s", "\u{3C2}",
+            "\u{3A3}", "中文", "É", "ss", "ß", " ",
+        ];
+        for text in texts {
+            for query in queries {
+                for options in 0..4 {
+                    let (case, words) = (options & 1 == 1, options & 2 == 2);
+                    let expected = expected(text, query, case, words);
+                    let matcher = Matcher::new(query, case, words, false).unwrap();
+                    let what = format!("{query:?} in {text:?}, case {case}, words {words}");
+                    assert_eq!(matcher.occurrence_count(text), expected.len(), "{what}");
+                    assert_eq!(matcher.matches(text), !expected.is_empty(), "{what}");
+                    assert!(
+                        expected.is_empty() || matcher.may_match_a_line(text),
+                        "{what}"
+                    );
+                    if case {
+                        let MatcherKind::Literal(literal) = &matcher.kind else {
+                            unreachable!()
+                        };
+                        assert_eq!(literal.match_ranges(text), expected, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_two_letters_outside_ascii_have_ascii_in_their_lowercase() {
+        let found: Vec<char> = ('\u{80}'..=char::MAX)
+            .filter(|letter| letter.to_lowercase().any(|lower| lower.is_ascii()))
+            .collect();
+        assert_eq!(found, ['\u{130}', '\u{212A}']);
+    }
+
+    #[test]
+    fn a_text_without_the_query_is_ruled_out() {
+        let matcher = Matcher::new("value", false, false, false).unwrap();
+        assert!(!matcher.may_match_a_line("other 中文"));
+        assert!(matcher.may_match_a_line("中文 VALUE"));
+    }
+
+    #[test]
+    fn control_characters_other_than_white_space_and_escape_are_no_text() {
+        for value in 0..=0xFFu32 {
+            let character = char::from_u32(value).unwrap();
+            let plain = matches!(value, 0x09..=0x0D | 0x1B | 0x20..=0x7E | 0x80..);
+            // Before and after the end of the first checked block.
+            for text in [
+                format!("{character}中"),
+                format!("{}{character}", "a".repeat(4096)),
+            ] {
+                assert_eq!(is_plain_text(&text), plain, "{value:#x}");
+            }
+        }
+    }
 }

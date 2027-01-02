@@ -234,3 +234,50 @@ fn provider_discovery_uses_real_names_without_opening_source_files() {
     }
     assert_eq!(workspace.page(case["request"].clone()), case["expected"]);
 }
+
+#[test]
+fn counts_are_the_same_before_and_after_the_content_index_is_ready() {
+    let root = crate::test_support::temporary_root("counts-with-index");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    // Enough files for several threads, a few of which match.
+    for id in 0..120 {
+        let text = match id % 40 {
+            0 => "Needle needle\nother\r\nneedles NEEDLE\r\n",
+            1 => "nothing here\n",
+            _ => "need\nle\n",
+        };
+        std::fs::write(root.join(format!("src/{id:03}.txt")), text).unwrap();
+    }
+    let counts = |options: serde_json::Value| {
+        let mut request = serde_json::json!({
+            "root": root, "query": "needle",
+            "textOverrides": {"src/000.txt": "gone", "src/005.txt": "a needle in the editor"},
+        });
+        for (key, value) in options.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        let paths = ["src/005.txt".to_string(), "src/040.txt".to_string()];
+        crate::files::search_counts(serde_json::from_value(request).unwrap(), &paths).unwrap()
+    };
+    let options = [
+        serde_json::json!({}),
+        serde_json::json!({"caseSensitive": true}),
+        serde_json::json!({"wholeWords": true}),
+        serde_json::json!({"regularExpression": true, "query": "^needles?"}),
+        serde_json::json!({"query": "absent"}),
+        serde_json::json!({"fileMask": "04*.txt"}),
+    ];
+    let cold: Vec<_> = options.iter().cloned().map(counts).collect();
+    assert_eq!(
+        cold[0],
+        serde_json::json!({"files": 3, "lines": 5, "occurrences": 9,
+            "fileOccurrences": {"src/005.txt": 1, "src/040.txt": 4}})
+    );
+    crate::files::warm_search_index(
+        serde_json::from_value(serde_json::json!({"root": root})).unwrap(),
+    )
+    .unwrap();
+    let warm: Vec<_> = options.iter().cloned().map(counts).collect();
+    assert_eq!(warm, cold);
+    std::fs::remove_dir_all(root).unwrap();
+}

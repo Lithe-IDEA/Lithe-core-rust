@@ -161,6 +161,9 @@ pub fn replace_preview(
             };
             (text, Some(identity))
         };
+        if !matcher.may_match_a_line(&text) {
+            continue;
+        }
         let mut matches = Vec::new();
         let mut replaced_lines = Vec::new();
         for (index, raw_line) in text.split('\n').enumerate() {

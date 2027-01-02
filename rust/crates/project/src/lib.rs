@@ -14,6 +14,7 @@ mod encoding;
 pub mod file_changes;
 pub mod file_name_order;
 pub mod file_operations;
+mod file_scan;
 pub mod files;
 mod history;
 mod html_preview;
