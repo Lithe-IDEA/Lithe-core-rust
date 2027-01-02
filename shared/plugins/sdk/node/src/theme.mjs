@@ -3,6 +3,10 @@
 export function themeDefinition(id, name, type, styles = {}) {
   return { ...styles, version: 1, id, name, type };
 }
-export function themeContributions(themes = [], colors = []) {
-  return { ...(themes.length ? { themes } : {}), ...(colors.length ? { colors } : {}) };
+export function themeContributions(themes = [], colors = [], snippets = []) {
+  return {
+    ...(themes.length ? { themes } : {}),
+    ...(colors.length ? { colors } : {}),
+    ...(snippets.length ? { snippets } : {}),
+  };
 }

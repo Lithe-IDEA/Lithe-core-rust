@@ -23,6 +23,8 @@ use super::manifest::{
 use super::plans::{self, invalid_selection, unavailable, PlanBase, PlanContext};
 use super::template::{self, Values};
 use super::BuildManifest;
+use crate::run_type_debug::RunTypeLaunchArguments;
+use lithe_debug::adapters::DebugAdapterDeclaration;
 use lithe_execution::{
     DeclaredChoice, DeclaredCondition, DeclaredField, DeclaredFieldKind, DeclaredLaunch,
     DeclaredRole, DeclaredRunType, DeclaredValue, Execution, RunTypeKey, RunTypeReference,
@@ -197,6 +199,10 @@ fn declared(
             BuildExecution::Application | BuildExecution::Service => Execution::Application,
         },
         launcher: None,
+        debug: declaration
+            .debug
+            .as_ref()
+            .map(|debug| debug.presentation(plugin_id)),
         takes_arguments: declaration.takes_arguments(),
         fields,
     }
@@ -484,6 +490,19 @@ pub(crate) struct RunConfigurationPlanRequest {
     /// Whether the user trusts the workspace, as in a task plan.
     #[serde(default)]
     pub(crate) project_code_allowed: bool,
+    /// Plans Debug instead of Run, as the type's `debug` declares it.
+    #[serde(default)]
+    pub(crate) debug: Option<DebugPlanRequest>,
+}
+
+/// What the host chose for a debug plan.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DebugPlanRequest {
+    /// Loopback port the program listens on; given exactly when the type
+    /// debugs over a connection.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
 }
 
 /// One detected instance of the build system.
@@ -525,6 +544,8 @@ pub(crate) struct BeforeLaunchTaskPlanRequest {
 
 /// What a plan takes from its request besides the launch.
 struct PlanSources<'a> {
+    debug: Option<DebugPlanRequest>,
+    adapters: &'a [DebugAdapterDeclaration],
     instances: &'a [RunTypeInstance],
     plugin_directory: Option<String>,
     workspace_state_directory: Option<String>,
@@ -664,8 +685,13 @@ pub(crate) fn workspace_launch_plan<M: BuildManifest>(
 /// the type's arguments with the field values, the user's program arguments
 /// and the instance's options, at the configuration's working directory,
 /// with the configuration's environment over the options'.
+///
+/// A debug plan carries `debug` too. For an adapter it holds the adapter's
+/// qualified ID and its DAP launch arguments, and the host starts no command;
+/// for a connection the command is the one the type declares for Debug.
 pub(crate) fn run_configuration_plan(
     plugin_id: &str,
+    adapters: &[DebugAdapterDeclaration],
     system: &BuildSystemDeclaration,
     launch: &DeclaredLaunch,
     request: &RunConfigurationPlanRequest,
@@ -677,6 +703,8 @@ pub(crate) fn run_configuration_plan(
         &CONFIGURATION_PLAN,
         launch,
         PlanSources {
+            debug: request.debug,
+            adapters,
             instances: &request.instances,
             plugin_directory: request.plugin_directory.clone(),
             workspace_state_directory: request.workspace_state_directory.clone(),
@@ -704,6 +732,8 @@ pub(crate) fn before_launch_task_plan(
         &TASK_PLAN,
         launch,
         PlanSources {
+            debug: None,
+            adapters: &[],
             instances: &request.instances,
             plugin_directory: request.plugin_directory.clone(),
             workspace_state_directory: request.workspace_state_directory.clone(),
@@ -730,6 +760,21 @@ fn declared_plan(
         .ok_or_else(|| unavailable(system, &format!("{} {}", role.entry, reference.type_id)))?;
     let run_type = declared(plugin_id, &system.id, role.role, declaration, None);
     let values = validated_values(&run_type, reference, workspace_root, role)?;
+    let debug = match (sources.debug, &declaration.debug) {
+        (None, _) => None,
+        (Some(request), Some(debug)) => {
+            if request.port.is_some_and(|port| port > 0) != debug.configuration_type.is_some() {
+                return Err(invalid_selection(
+                    "A debug port is given exactly when the type debugs over a connection.",
+                ));
+            }
+            Some((request, debug))
+        }
+        (Some(_), None) => return Err(unavailable(system, "a debugger for this type")),
+    };
+    let arguments = debug
+        .and_then(|(_, debug)| debug.arguments.as_ref())
+        .unwrap_or(&declaration.arguments);
     plans::check_user_arguments(&launch.arguments, &declaration.arguments)?;
     let mut field_arguments = Vec::new();
     for (id, value) in &values {
@@ -752,14 +797,15 @@ fn declared_plan(
         project_code_allowed: sources.project_code_allowed,
     };
     let context = PlanContext::new(system, &base)?;
-    let mut values = context.values(&launch.arguments);
-    values.field_arguments = &field_arguments;
+    let mut expansion = context.values(&launch.arguments);
+    expansion.field_arguments = &field_arguments;
+    expansion.debug_port = debug.and_then(|(request, _)| request.port);
     let mut extra = Map::new();
     extra.insert("workingDirectory".into(), json!(launch.working_directory));
     extra.insert(role.key.into(), json!(reference.key()));
     let mut plan = context.plan(
-        &declaration.arguments,
-        &values,
+        arguments,
+        &expansion,
         execution(role.role, declaration),
         extra,
     )?;
@@ -770,6 +816,19 @@ fn declared_plan(
                 .iter()
                 .map(|(name, value)| (name.clone(), json!(value))),
         );
+    }
+    if let Some((_, debug)) = debug {
+        plan["debug"] = debug.presentation(plugin_id);
+        if let (Some(id), Some(configuration)) = (&debug.adapter, &debug.configuration) {
+            let launch = RunTypeLaunchArguments {
+                working_directory: &launch.absolute_working_directory(),
+                values: &values,
+                expansion: &expansion,
+            };
+            let adapter = sources.adapters.iter().find(|adapter| &adapter.id == id);
+            plan["debug"]["configuration"] =
+                launch.expand(configuration, adapter, &plan["environment"])?;
+        }
     }
     Ok(plan)
 }

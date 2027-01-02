@@ -46,3 +46,22 @@ func TestThemeContributionsMatchManifest(t *testing.T) {
 		t.Fatalf("unexpected manifest: %+v", file.Contributes)
 	}
 }
+
+func TestSnippetContributionsMatchManifest(t *testing.T) {
+	data, err := os.ReadFile("../../../contract/v1/fixtures/manifest/snippets.plugin.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Contributes ThemeContributions `json:"contributes"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	want := ThemeContributions{Snippets: []Snippet{{
+		Prefix: "forr", Body: "for ${1:item} in ${2:items} {\n\t$0\n}", Description: "Loop over a list", Languages: []string{"sample"},
+	}}}
+	if !reflect.DeepEqual(file.Contributes, want) {
+		t.Fatalf("unexpected manifest: %+v", file.Contributes)
+	}
+}

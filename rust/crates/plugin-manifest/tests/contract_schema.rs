@@ -321,28 +321,25 @@ fn accepted_documents_of_the_other_contracts_pass_their_schemas() {
         }
     }
 
-    // Color decoration registration options and results Core accepts; the
-    // rejected ones break rules the schema leaves to Core.
+    // Decoration registration options and results Core accepts; the rejected
+    // ones break rules the schemas leave to Core.
     let editor = read_json(&fixtures.join("editor").join("editor-providers.json"));
-    for case in editor["registrations"].as_array().expect("registrations") {
-        let options = &case["params"]["providers"]["colorDecorations"];
-        if !options.is_null() && case["expected"]["status"] == "accepted" {
-            let label = format!("editor/editor-providers.json registration {}", case["name"]);
-            documents.push((
-                "editor-color-decorations.schema.json",
-                label,
-                options.clone(),
-            ));
+    for (kind, schema_name) in [
+        ("colorDecorations", "editor-color-decorations.schema.json"),
+        ("lineDecorations", "editor-line-decorations.schema.json"),
+    ] {
+        for case in editor["registrations"].as_array().expect("registrations") {
+            let options = &case["params"]["providers"][kind];
+            if !options.is_null() && case["expected"]["status"] == "accepted" {
+                let label = format!("editor/editor-providers.json registration {}", case["name"]);
+                documents.push((schema_name, label, options.clone()));
+            }
         }
-    }
-    for case in editor["results"].as_array().expect("results") {
-        if case["type"] == "colorDecorations" && case["expected"]["status"] == "accepted" {
-            let label = format!("editor/editor-providers.json result {}", case["name"]);
-            documents.push((
-                "editor-color-decorations.schema.json",
-                label,
-                case["value"].clone(),
-            ));
+        for case in editor["results"].as_array().expect("results") {
+            if case["type"] == kind && case["expected"]["status"] == "accepted" {
+                let label = format!("editor/editor-providers.json result {}", case["name"]);
+                documents.push((schema_name, label, case["value"].clone()));
+            }
         }
     }
 

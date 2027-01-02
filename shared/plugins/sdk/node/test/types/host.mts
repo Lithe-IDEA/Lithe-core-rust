@@ -98,6 +98,26 @@ backend.onCommand('db.refresh', async ({ commandID, workspaceContext }) => {
     await subscription.dispose();
     const document: Subscription = await backend.host.documents.watch(workspaceContext, { documentID: 'd1' }, () => {});
     await document.dispose();
+    const download: Subscription = await backend.host.network.download(
+      workspaceContext,
+      { url: 'https://example.test/a.zip', path: 'downloads/a.zip' },
+      (event) => {
+        if (event.state === 'finished') event.path.length;
+        else if (event.state === 'failed') event.reason?.length;
+      },
+    );
+    await download.dispose();
+    await backend.host.editor.registerProviders(workspaceContext, {
+      id: 'coverage',
+      selector: { languages: ['sample'] },
+      providers: {
+        lineDecorations: {
+          function: 'sample.coverage',
+          // @ts-expect-error A style draws a background, a gutter bar or both.
+          styleLegend: [{ id: 'covered', gutter: { light: '#34A853', dark: '#57BB6B' } }, { id: 'empty' }],
+        },
+      },
+    });
   }
 });
 

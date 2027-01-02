@@ -22,6 +22,7 @@
 | --- | --- |
 | `buildProviders` | 构建提供者可以为原生调试准备目标：运行声明 `debug: {"adapter": "native"}`，适配器必须是本插件声明的，所以同一个清单也要声明 `debugAdapters`。服务运行可以声明 `debug: {"configurationType": "…"}`，宿主选一个已启用、支持 `attach` 和该类型的适配器连接。见[构建提供者](build-providers.md) |
 | `languageServers` | `tcpLanguageServer` 传输使用同一插件的语言服务器 |
+| `runConfigurationTypes` | 构建系统的运行配置类型用 `debug.adapter` 指定本插件支持 `launch` 的适配器，并用字段值填出 DAP 启动参数；用 `debug.configurationType` 则连接已注册的适配器。见[运行配置类型](../../contract/v1/README.md#build-system-types) |
 | `backend` | 后端用 `debug/start` 或 `run/start` 的 `debug` 字段发起会话 |
 | `toolDefinitions` | `launch.process` 写 `runSelectedRuntime` 时，`tool` 是 `requiresTools` 列出的工具定义 ID，宿主用用户选中的运行时启动适配器 |
 
@@ -162,6 +163,7 @@ A plugin declares the debug adapters it implements in `debugAdapters[]`. Each ad
 | --- | --- |
 | `buildProviders` | A build provider can prepare a native debug target: a run declares `debug: {"adapter": "native"}`, and the adapter must be one this plugin declares, so the same manifest also declares `debugAdapters`. A service run can declare `debug: {"configurationType": "…"}`, and the host connects an enabled adapter that serves `attach` and that type. See [build providers](build-providers.md) |
 | `languageServers` | The `tcpLanguageServer` transport uses a language server of the same plugin |
+| `runConfigurationTypes` | A build system's run configuration type names one of this plugin's `launch` adapters in `debug.adapter` and fills its DAP launch arguments from the fields, or attaches a registered adapter with `debug.configurationType`. See [Run configuration types](../../contract/v1/README.md#build-system-types) |
 | `backend` | A backend starts sessions with `debug/start` or the `debug` field of `run/start` |
 | `toolDefinitions` | When `launch.process` is `runSelectedRuntime`, `tool` is a tool-definition ID that `requiresTools` lists, and the host starts the adapter with the runtime the user selected |
 

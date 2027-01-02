@@ -1,6 +1,11 @@
 {
   "cases": [
     {
+      "name": "a download gets its default bounds",
+      "request": {"operation":"prepare","method":"network/download","params":{"context":{"contextID":"workspace","generation":1},"url":"https://example.test/driver.jar","path":"downloads/driver.jar"}},
+      "result": {"params":{"context":{"contextID":"workspace","generation":1},"url":"https://example.test/driver.jar","path":"downloads/driver.jar","headers":{},"timeoutMilliseconds":600000,"maximumBytes":536870912},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}
+    },
+    {
       "name": "settings/watch is scoped to a live context",
       "request": {"operation":"prepare","method":"settings/watch","params":{"context":{"contextID":"workspace","generation":1}}},
       "result": {"params":{"context":{"contextID":"workspace","generation":1}},"limits":{"textBytes":131072,"httpHeaderBytes":16384,"outputLines":4000,"outputBytes":524288,"resources":16}}

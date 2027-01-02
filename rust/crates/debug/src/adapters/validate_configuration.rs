@@ -178,7 +178,7 @@ fn validate_adapter_arguments(
             }
             _ => {}
         }
-        if crate::backend_start::is_host_key(first) {
+        if crate::backend_start::is_host_argument(first) {
             return Err(invalid(
                 entry,
                 "The argument belongs to the host and cannot be set by a plugin.",

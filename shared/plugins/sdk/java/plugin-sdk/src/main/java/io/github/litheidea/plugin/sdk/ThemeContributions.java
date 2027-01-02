@@ -9,6 +9,7 @@ import java.util.Map;
 public final class ThemeContributions {
     private final List<Map<String, Object>> themes = new ArrayList<>();
     private final List<Map<String, Object>> colors = new ArrayList<>();
+    private final List<Map<String, Object>> snippets = new ArrayList<>();
 
     /** A light or dark v1 theme. Unassigned roles inherit. */
     public static final class Theme {
@@ -76,10 +77,25 @@ public final class ThemeContributions {
         return this;
     }
 
+    /**
+     * Adds text in LSP snippet syntax that editor completion offers for
+     * {@code prefix} without a running backend. The description may be null.
+     */
+    public ThemeContributions snippet(String prefix, String body, String description, List<String> languages) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("prefix", prefix);
+        entry.put("body", body);
+        if (description != null) entry.put("description", description);
+        entry.put("languages", new ArrayList<>(languages));
+        snippets.add(entry);
+        return this;
+    }
+
     public Map<String, Object> toMap() {
         Map<String, Object> result = new LinkedHashMap<>();
         if (!themes.isEmpty()) result.put("themes", new ArrayList<>(themes));
         if (!colors.isEmpty()) result.put("colors", new ArrayList<>(colors));
+        if (!snippets.isEmpty()) result.put("snippets", new ArrayList<>(snippets));
         return result;
     }
 }

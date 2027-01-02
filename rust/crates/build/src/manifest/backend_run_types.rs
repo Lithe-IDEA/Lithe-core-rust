@@ -86,6 +86,7 @@ impl BackendRunType {
             fields: self.fields.clone(),
             execution: Some(BuildExecution::Application),
             arguments: vec![],
+            debug: None,
         }
     }
 }

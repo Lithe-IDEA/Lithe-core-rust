@@ -630,6 +630,65 @@ func TestWatchingADocumentDeliversItsChanges(t *testing.T) {
 	s.close()
 }
 
+func TestADownloadReportsItsFile(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	starting := background(func() (*lithe.Subscription, error) {
+		return host.Network().Download(testContext(), map[string]any{"url": "https://example.test/a.zip", "path": "downloads/a.zip"})
+	})
+	request := s.take("lithe/host/network/download")
+	eq(t, request["params"], `{"url": "https://example.test/a.zip", "path": "downloads/a.zip", "context": {"contextID": "w1", "generation": 2}}`)
+	s.reply(request, map[string]any{"subscriptionID": "s1"})
+	download := done(t, starting)
+	must(t, download.err)
+	s.notify("lithe/host/subscriptions/notify", map[string]any{
+		"subscriptionID": "s1", "sequence": 1,
+		"event": map[string]any{"state": "finished", "path": "/state/downloads/a.zip", "bytes": 3},
+	})
+	event, err := download.value.RecvTimeout(wait)
+	must(t, err)
+	eq(t, j(t, string(event.Event())), `{"state": "finished", "path": "/state/downloads/a.zip", "bytes": 3}`)
+	s.close()
+}
+
+func TestThemesAreRegisteredForAContext(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	registering := background(func() (*lithe.Subscription, error) {
+		return host.Themes().Register(testContext(), []lithe.ThemeDefinition{lithe.NewThemeDefinition("dusk", "Dusk", "dark")})
+	})
+	request := s.take("lithe/host/themes/register")
+	eq(t, request["params"], `{"themes": [{"version": 1, "id": "dusk", "name": "Dusk", "type": "dark"}], "context": {"contextID": "w1", "generation": 2}}`)
+	s.reply(request, map[string]any{"subscriptionID": "s1"})
+	registered := done(t, registering)
+	must(t, registered.err)
+	s.close()
+}
+
+func TestEditorProvidersAreRegisteredForAContext(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	registering := background(func() (*lithe.Subscription, error) {
+		return host.Editor().RegisterProviders(testContext(), map[string]any{
+			"id": "coverage", "selector": map[string]any{"languages": []string{"sample"}},
+			"providers": map[string]any{"hover": map[string]any{"function": "sample.hover"}},
+		})
+	})
+	request := s.take("lithe/host/editor/registerProviders")
+	eq(t, request["params"], `{"id": "coverage", "selector": {"languages": ["sample"]},
+		"providers": {"hover": {"function": "sample.hover"}}, "context": {"contextID": "w1", "generation": 2}}`)
+	s.reply(request, map[string]any{"subscriptionID": "s1"})
+	registered := done(t, registering)
+	must(t, registered.err)
+	if registered.value.ID() != "s1" {
+		t.Fatalf("subscription %q", registered.value.ID())
+	}
+	s.close()
+}
+
 func TestRunEnsureConfigurationSendsScopedRequest(t *testing.T) {
 	backend := lithe.NewBackend("test-backend")
 	host := backend.Handle().Host()

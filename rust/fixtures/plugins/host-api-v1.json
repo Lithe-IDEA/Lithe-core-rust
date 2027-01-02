@@ -43,6 +43,10 @@
     {"name":"clipboard/readText requires its own grant","input":{"method":"lithe/host/clipboard/readText","service":"clipboard","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"clipboard/writeText requires its own grant","input":{"method":"lithe/host/clipboard/writeText","service":"clipboard","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"workspace/reveal requires its own grant","input":{"method":"lithe/host/workspace/reveal","service":"workspace","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"network/download with its own grant","input":{"method":"lithe/host/network/download","service":"network","grants":["lithe/host/network/download"]},"expected":{"allowed":true}},
+    {"name":"network/download is refused without the network grant","input":{"method":"lithe/host/network/download","service":"network","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
+    {"name":"themes/register with its own grant","input":{"method":"lithe/host/themes/register","service":"themes","grants":["lithe/host/themes/register"]},"expected":{"allowed":true}},
+    {"name":"themes/register is refused without its grant","input":{"method":"lithe/host/themes/register","service":"themes","grants":["themes"]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {"name":"network/request requires its own grant","input":{"method":"lithe/host/network/request","service":"network","grants":[]},"expected":{"allowed":false,"code":"plugin.host.permissionDenied"}},
     {
       "name": "metadata grant allows context listing",

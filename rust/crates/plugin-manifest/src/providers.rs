@@ -25,6 +25,10 @@ impl lithe_vcs::VcsManifest for DeclarativePluginManifest {
 }
 
 impl lithe_build::BuildManifest for DeclarativePluginManifest {
+    fn debug_adapters(&self) -> &[lithe_debug::adapters::DebugAdapterDeclaration] {
+        &self.debug_adapters
+    }
+
     fn backend_run_types(&self) -> &[lithe_build::BackendRunType] {
         &self.run_configuration_types
     }

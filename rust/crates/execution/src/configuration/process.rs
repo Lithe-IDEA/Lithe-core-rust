@@ -620,7 +620,7 @@ pub(crate) fn program_reference(root: &Path, value: &str, platform: Platform) ->
 }
 
 /// The native text of project-relative `/`-separated `value`.
-fn native_project_path(root: &Path, value: &str, platform: Platform) -> String {
+pub(crate) fn native_project_path(root: &Path, value: &str, platform: Platform) -> String {
     join_native(&root.to_string_lossy(), value, platform)
 }
 
