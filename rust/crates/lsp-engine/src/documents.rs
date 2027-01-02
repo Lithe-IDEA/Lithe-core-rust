@@ -289,7 +289,7 @@ impl RuntimeSession {
         // Changes to an unrelated file must not discard the rest of a
         // workspace compilation. Compare spellings and links off the reader.
         let mut checked_revision = edit_revision;
-        if open.is_none() && !items.is_empty() {
+        if open.is_none() {
             let (revision, changes) = {
                 let state = self.lock_state()?;
                 let Some(queue) = &state.remote_diagnostics else {

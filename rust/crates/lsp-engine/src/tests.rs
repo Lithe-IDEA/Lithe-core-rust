@@ -8809,6 +8809,60 @@ fn remote_diagnostics_open_preserves_unrelated_queued_withdrawals() {
     harness.engine.destroy(&session.id).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn linked_withdrawal_survives_an_unrelated_open_but_not_a_reopened_buffer() {
+    for reopen in [false, true] {
+        let workspace = TemporaryWorkspace::recursive("diagnostic-linked-withdrawal");
+        let file = workspace.root.join("reactor/module-a/nested/main.go");
+        let link = workspace.root.join("linked.go");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let opened = url::Url::from_file_path(link).unwrap().to_string();
+        let reported = url::Url::from_file_path(file.canonicalize().unwrap())
+            .unwrap()
+            .to_string();
+        let mut harness = Harness::start(|request| workspace.configure(request));
+        harness.server.complete_initialize(ready_capabilities());
+        harness.await_state(LspLifecycleState::Ready);
+        let session = harness.session();
+        harness.sync(&opened, "original");
+        let (waiting, release) = hold_remote_diagnostic(&session, 1);
+        publish_diagnostics(&session, &reported, json!(1), "visible");
+        assert_eq!(
+            diagnostic_events(&session),
+            vec![(opened.clone(), vec!["visible".to_owned()])]
+        );
+        queue_diagnostics(&session, "untitled:barrier", Value::Null, "ignored");
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        queue_diagnostics(&session, &reported, json!(1), "");
+        if reopen {
+            session.close_document(&opened).unwrap();
+            harness.sync(&opened, "new version one");
+            assert_eq!(diagnostic_events(&session), vec![(opened.clone(), vec![])]);
+        } else {
+            harness.sync("file:///workspace/another.go", "active");
+        }
+        release.send(()).unwrap();
+        session.wait_for_diagnostics();
+        if reopen {
+            assert!(diagnostic_events(&session).is_empty());
+            assert!(!session
+                .lock_state()
+                .unwrap()
+                .client
+                .diagnostics
+                .contains_key(&opened));
+        } else {
+            assert_eq!(diagnostic_events(&session), vec![(opened.clone(), vec![])]);
+            assert!(session.lock_state().unwrap().client.diagnostics[&opened].is_empty());
+        }
+        session.stop().unwrap();
+        harness.server.exit(Some(0));
+        harness.await_state(LspLifecycleState::Stopped);
+        harness.engine.destroy(&session.id).unwrap();
+    }
+}
+
 #[test]
 fn unrelated_open_and_watcher_changes_preserve_queued_workspace_reports() {
     let workspace = TemporaryWorkspace::recursive("diagnostic-queue-disk");
