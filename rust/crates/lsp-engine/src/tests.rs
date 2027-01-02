@@ -2161,6 +2161,21 @@ fn workspace_diagnostics_follow_real_file_behind_a_published_link() {
         diagnostic_events(&session),
         vec![(uri.clone(), vec!["alias".to_owned()])]
     );
+    let change = WorkspaceFileChange {
+        uri: linked.clone(),
+        kind: WorkspaceFileChangeKind::Changed,
+    };
+    session
+        .workspace_files_changed(vec![change.clone()])
+        .unwrap();
+    assert_eq!(diagnostic_events(&session), vec![(uri.clone(), vec![])]);
+    session.workspace_files_changed(vec![change]).unwrap();
+    assert!(diagnostic_events(&session).is_empty());
+    publish_diagnostics(&session, &uri, Value::Null, "again");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(uri.clone(), vec!["again".to_owned()])]
+    );
     publish_diagnostics(&session, &linked, Value::Null, "");
     assert_eq!(diagnostic_events(&session), vec![(uri.clone(), vec![])]);
     harness.sync(&uri, "package main");
@@ -2272,11 +2287,29 @@ fn workspace_diagnostics_capacity_allows_replacement_and_withdrawal() {
     {
         let mut state = session.lock_state().unwrap();
         for index in 1..MAX_WORKSPACE_DIAGNOSTIC_FILES {
+            let real = workspace.root.join(format!("other-{index}"));
             state.workspace_diagnostics.insert(
                 format!("{uri}.{index}"),
-                workspace.root.join(format!("other-{index}")),
+                DiskDiagnosticFile {
+                    reported: real.clone(),
+                    real,
+                },
             );
         }
+    }
+    #[cfg(unix)]
+    let alias = {
+        let link = workspace.root.join("alias.go");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        url::Url::from_file_path(link).unwrap().to_string()
+    };
+    #[cfg(unix)]
+    {
+        publish_diagnostics(&session, &alias, Value::Null, "alias");
+        assert_eq!(
+            diagnostic_events(&session),
+            vec![(uri.clone(), vec!["alias".to_owned()])]
+        );
     }
     publish_diagnostics(&session, &other, Value::Null, "over budget");
     publish_diagnostics(&session, &uri, Value::Null, "replacement");
@@ -2285,6 +2318,14 @@ fn workspace_diagnostics_capacity_allows_replacement_and_withdrawal() {
         vec![(uri.clone(), vec!["replacement".to_string()])]
     );
     harness.sync(&other, "open");
+    #[cfg(unix)]
+    {
+        publish_diagnostics(&session, &alias, Value::Null, "linked replacement");
+        assert_eq!(
+            diagnostic_events(&session),
+            vec![(uri.clone(), vec!["linked replacement".to_owned()])]
+        );
+    }
     publish_diagnostics(&session, &other, json!(1), "buffer");
     assert_eq!(
         diagnostic_events(&session),
@@ -8519,4 +8560,230 @@ fn session_stop_destroy_contract_matches_shared_fixture() {
             "{name}"
         );
     }
+}
+
+/// Hold the first publication between the policy lookup and file validation.
+/// The scripted server still uses the real frame reader and response reducer.
+fn hold_remote_diagnostic(
+    session: &Arc<RuntimeSession>,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let mut first = Some(entered);
+    session
+        .start_remote_diagnostics(move || {
+            if let Some(entered) = first.take() {
+                entered.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+        })
+        .unwrap();
+    (waiting, release)
+}
+
+#[test]
+fn remote_diagnostics_backlog_does_not_delay_a_workspace_symbol_response() {
+    let workspace = TemporaryWorkspace::recursive("remote-diagnostics-response");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness
+        .server
+        .complete_initialize(json!({"workspaceSymbolProvider":true}));
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let (waiting, release) = hold_remote_diagnostic(&session);
+    let uri = |name: &str| {
+        let path = workspace.root.join(name);
+        std::fs::write(&path, "x").unwrap();
+        url::Url::from_file_path(path).unwrap().to_string()
+    };
+    let first = uri("first.rs");
+    let second = uri("second.rs");
+    let third = uri("third.rs");
+    let burst: Vec<_> = (0..200).map(|n| uri(&format!("file{n}.rs"))).collect();
+    let publish = |target: &str, message: &str| {
+        harness.server.send(json!({
+            "jsonrpc":"2.0", "method":"textDocument/publishDiagnostics",
+            "params":{"uri":target, "diagnostics":[{
+                "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},
+                "message":message
+            }]}
+        }));
+    };
+    let operation = harness.engine.next_operation_id();
+    session
+        .request(
+            serde_json::from_value(json!({
+                "sessionId":session.id, "operation":"workspaceSymbols", "query":"main"
+            }))
+            .unwrap(),
+            operation.clone(),
+        )
+        .unwrap();
+    let id = harness.server.await_request("workspace/symbol").unwrap();
+    publish(&first, "first");
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    publish(&second, "superseded");
+    for target in &burst {
+        publish(target, "queued");
+    }
+    publish(&third, "third");
+    publish(&second, "latest");
+    harness
+        .server
+        .send(json!({"jsonrpc":"2.0", "id":id, "result":[]}));
+    let response = harness.await_event(|event| event.operation_id.as_ref() == Some(&operation));
+    assert_eq!(response.kind, "requestCompleted");
+    assert!(response.error.is_none());
+    assert!(!harness
+        .events
+        .iter()
+        .any(|event| event.kind == "diagnostics"));
+    release.send(()).unwrap();
+    harness.await_event(|event| event.kind == "diagnostics" && event.uri.as_ref() == Some(&second));
+    let reports: Vec<_> = harness
+        .events
+        .iter()
+        .filter(|event| event.kind == "diagnostics")
+        .map(|event| {
+            let message = &event.diagnostics.as_ref().unwrap()[0].message;
+            (event.uri.as_ref().unwrap(), message.as_str())
+        })
+        .collect();
+    let mut expected = vec![(&first, "first")];
+    expected.extend(burst.iter().map(|uri| (uri, "queued")));
+    expected.extend([(&third, "third"), (&second, "latest")]);
+    assert_eq!(reports, expected);
+    session.stop().unwrap();
+    harness.server.exit(Some(0));
+    harness.await_state(LspLifecycleState::Stopped);
+    harness.engine.destroy(&session.id).unwrap();
+}
+
+#[test]
+fn remote_diagnostics_recheck_ownership_after_queueing_and_during_validation() {
+    for change in [
+        "open",
+        "edit",
+        "close",
+        "reopen",
+        "disk",
+        "policy",
+        "pending policy",
+    ] {
+        let workspace = TemporaryWorkspace::recursive("remote-diagnostics-owner");
+        let root = workspace.root.canonicalize().unwrap();
+        let mut policy = IndexingPolicyFixture::new(root.clone());
+        let mut harness = Harness::start(|request| workspace.configure(request));
+        harness.server.complete_initialize(ready_capabilities());
+        harness.await_state(LspLifecycleState::Ready);
+        let session = harness.session();
+        let uri = url::Url::from_file_path(workspace.root.join("reactor/module-a/nested/main.go"))
+            .unwrap()
+            .to_string();
+        let other = url::Url::from_file_path(workspace.root.join("other.go"))
+            .unwrap()
+            .to_string();
+        harness.sync(&other, "other");
+        if matches!(change, "edit" | "close" | "reopen") {
+            harness.sync(&uri, "original");
+        }
+        let (waiting, release) = hold_remote_diagnostic(&session);
+        let version = if change == "reopen" {
+            json!(1)
+        } else {
+            Value::Null
+        };
+        publish_diagnostics(&session, &uri, version.clone(), "in flight");
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        // A different wire spelling prevents coalescing the two reports.
+        let alias = uri.replace("main.go", "%6dain.go");
+        publish_diagnostics(&session, &alias, version, "waiting");
+        if change == "edit" {
+            publish_diagnostics(&session, &other, json!(1), "unrelated");
+        }
+        match change {
+            "open" | "edit" => harness.sync(&uri, "new text"),
+            "close" => session.close_document(&uri).unwrap(),
+            "reopen" => {
+                session.close_document(&uri).unwrap();
+                harness.sync(&uri, "new version one");
+            }
+            "disk" => session
+                .workspace_files_changed(vec![WorkspaceFileChange {
+                    uri: uri.clone(),
+                    kind: WorkspaceFileChangeKind::Changed,
+                }])
+                .unwrap(),
+            "policy" => {
+                policy.exclude(&["reactor"]);
+                apply_indexing_to_sessions(&root, vec![session.clone()]).unwrap();
+                policy.exclude(&[]);
+                apply_indexing_to_sessions(&root, vec![session.clone()]).unwrap();
+            }
+            "pending policy" => {
+                // The policy registry has changed, but the session callback
+                // has yet to update this private engine.
+                policy.exclude(&["reactor"]);
+                policy.exclude(&[]);
+            }
+            _ => unreachable!(),
+        }
+        if change != "edit" {
+            publish_diagnostics(&session, &other, json!(1), "fresh");
+        }
+        release.send(()).unwrap();
+        let fresh = harness
+            .await_event(|event| event.kind == "diagnostics" && event.uri.as_ref() == Some(&other));
+        assert_eq!(
+            fresh.diagnostics.as_ref().unwrap()[0].message,
+            if change == "edit" {
+                "unrelated"
+            } else {
+                "fresh"
+            }
+        );
+        assert!(
+            !harness
+                .events
+                .iter()
+                .any(|event| { event.kind == "diagnostics" && event.uri.as_ref() != Some(&other) }),
+            "stale diagnostics survived {change}"
+        );
+        session.stop().unwrap();
+        harness.server.exit(Some(0));
+        harness.await_state(LspLifecycleState::Stopped);
+        harness.engine.destroy(&session.id).unwrap();
+    }
+}
+
+#[test]
+fn remote_diagnostics_stop_cancels_validation_and_discards_the_backlog() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+
+    let mut harness = Harness::ready();
+    let session = harness.session();
+    let (started, waiting) = channel();
+    let (release, resume) = channel();
+    session
+        .start_remote_diagnostics(move || {
+            started.send(false).unwrap();
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            started
+                .send(lithe_protocol::cancellation::check().is_err())
+                .unwrap();
+        })
+        .unwrap();
+    publish_diagnostics(&session, "untitled:first", Value::Null, "active");
+    assert!(!waiting.recv_timeout(Duration::from_secs(5)).unwrap());
+    publish_diagnostics(&session, "untitled:second", Value::Null, "queued");
+    session.stop().unwrap();
+    release.send(()).unwrap();
+    assert!(waiting.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(
+        waiting.recv_timeout(Duration::from_secs(5)),
+        Err(RecvTimeoutError::Disconnected)
+    );
+    harness.server.exit(Some(0));
+    harness.await_state(LspLifecycleState::Stopped);
+    harness.engine.destroy(&session.id).unwrap();
 }

@@ -20,6 +20,23 @@ impl RuntimeSession {
         // Diagnostics and readiness flushes must share the same policy boundary
         // as host document commits and exclusion withdrawal.
         let _indexing_order = self.lock_indexing_roots()?;
+        if value["method"] == "textDocument/publishDiagnostics" {
+            let mut state = self.lock_state()?;
+            if state.lifecycle != LspLifecycleState::Ready {
+                return Ok(());
+            }
+            if let Some(queue) = &mut state.remote_diagnostics {
+                // Check before mapping can discard a query or decode a separator.
+                if can_map_diagnostic_uri(&value)
+                    && queue.enqueue(&value, message, self.diagnostic_policy_revision())
+                {
+                    self.event_signal.notify_all();
+                }
+                return Ok(());
+            }
+            drop(state);
+            return self.apply_diagnostics(&value, message.len(), None, after_policy_check);
+        }
         let outbound_order = self.lock_outbound_order()?;
         let response_id = if value.get("method").is_none() {
             lsp_value_id(value.get("id"))
@@ -52,11 +69,6 @@ impl RuntimeSession {
             );
             return Ok(());
         }
-        // URI mapping passes through a native path. Reject ambiguous file
-        // identities before it can discard a query or decode a separator.
-        if self.workspace_host.is_some() && !can_map_diagnostic_uri(&value) {
-            return Ok(());
-        }
         // Only a remote workspace rewrites the message; a local one keeps the
         // value parsed above instead of parsing the same text again.
         let value = match &self.workspace_host {
@@ -80,12 +92,6 @@ impl RuntimeSession {
             None => value,
         };
         let method = value.get("method").and_then(Value::as_str);
-        if method == Some("textDocument/publishDiagnostics") {
-            // The indexing lock still orders publications with document sync.
-            // Leave cancellation and other outgoing requests free during I/O.
-            drop(outbound_order);
-            return self.apply_diagnostics(&value, message.len(), after_policy_check);
-        }
         after_policy_check();
         if server_message_clears_hovers(&value) {
             self.lock_state()?.hover_cache.clear();

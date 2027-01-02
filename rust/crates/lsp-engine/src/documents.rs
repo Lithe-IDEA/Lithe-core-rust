@@ -68,13 +68,27 @@ impl RuntimeSession {
             // and prevents a watcher burst from causing redundant imports.
             normalized.insert(change.uri, change.kind);
         }
+        // The editor can save through a different local link from the one
+        // the server used. Never resolve every remote watcher path over RPC.
+        let mut aliases = BTreeMap::new();
+        if self.workspace_host.is_none() && !self.lock_state()?.workspace_diagnostics.is_empty() {
+            for uri in normalized.keys().chain(&excluded) {
+                if let Some(path) = resolved_file_of_uri(uri) {
+                    aliases.insert(uri, path);
+                }
+            }
+        }
         let outbound_order = self.lock_outbound_order()?;
         let message = {
             let mut state = self.lock_state()?;
             ensure_not_terminal(state.lifecycle)?;
             state.hover_cache.clear();
             for uri in normalized.keys().chain(&excluded) {
-                self.withdraw_disk_diagnostics(&mut state, uri, None);
+                self.withdraw_disk_diagnostics(
+                    &mut state,
+                    uri,
+                    aliases.get(uri).map(PathBuf::as_path),
+                );
             }
             if normalized.is_empty() {
                 return Ok(());
@@ -170,8 +184,14 @@ impl RuntimeSession {
                 };
                 state.client = response.state;
                 messages = response.messages;
-                let withdrawn = opening
-                    && self.withdraw_disk_diagnostics(&mut state, &uri, resolved.as_deref());
+                let withdrawn = if opening {
+                    self.withdraw_disk_diagnostics(&mut state, &uri, resolved.as_deref())
+                } else {
+                    if let Some(queue) = &mut state.remote_diagnostics {
+                        queue.edited(&uri);
+                    }
+                    false
+                };
                 if had_diagnostics && !withdrawn {
                     push_diagnostics_event(self, &mut state, &uri, None, Vec::new());
                 }
@@ -217,12 +237,13 @@ impl RuntimeSession {
         })
     }
 
-    /// The caller serializes indexing policy, document changes and publications.
-    /// Resolve files outside the state lock, then recheck for a concurrent stop.
+    /// The local reader holds the indexing lock. Remote validation takes it
+    /// only for the final commit, after all workspace RPCs have completed.
     pub(crate) fn apply_diagnostics(
         &self,
         message: &Value,
         bytes: usize,
+        edit_revision: Option<u64>,
         after_policy_check: impl FnOnce(),
     ) -> Result<(), CoreError> {
         let Some(uri) = message.pointer("/params/uri").and_then(Value::as_str) else {
@@ -270,19 +291,7 @@ impl RuntimeSession {
         after_policy_check();
         let oversized =
             bytes > MAX_WORKSPACE_DIAGNOSTIC_BYTES || items.len() > MAX_DIAGNOSTICS_PER_FILE;
-        let admit = !full || {
-            let state = self.lock_state()?;
-            state.workspace_diagnostics.contains_key(key)
-                || target.as_ref().is_some_and(|(_, path)| {
-                    matching_diagnostic_key(
-                        &state.workspace_diagnostics,
-                        path,
-                        lithe_platform::Platform::HOST,
-                    )
-                    .is_some()
-                })
-        };
-        let disk = target.is_some() && !excluded && !oversized && !items.is_empty() && admit;
+        let disk = target.is_some() && !excluded && !oversized && !items.is_empty();
         // Only look up newly opened buffers. Resolve the publication once for
         // both directions of a symlink and reuse it for disk admission. No
         // filesystem operation here holds the state or outbound mutex.
@@ -300,6 +309,9 @@ impl RuntimeSession {
         .flatten();
         let redirected = {
             let mut state = self.lock_state()?;
+            if edit_revision.is_some() && lithe_protocol::cancellation::check().is_err() {
+                return Ok(());
+            }
             let state = &mut *state;
             state.linked_document_paths.extend(paths);
             state
@@ -321,27 +333,62 @@ impl RuntimeSession {
         } else {
             params
         };
+        // An alias is a replacement even at capacity. Resolve before the
+        // budget check, but skip opening and reading over-budget files.
+        let owner = if disk && redirected.is_none() {
+            let state = self.lock_state()?;
+            let owner = published.as_deref().and_then(|path| {
+                state
+                    .workspace_diagnostics
+                    .iter()
+                    .find(|(_, file)| {
+                        same_diagnostic_file(&file.real, path, lithe_platform::Platform::HOST)
+                    })
+                    .map(|(key, _)| key.clone())
+            });
+            if full && owner.is_none() && !state.workspace_diagnostics.contains_key(key) {
+                lithe_diagnostics::core_events::note_dropped();
+                return Ok(());
+            }
+            owner
+        } else {
+            None
+        };
         let resolved = published
             .as_deref()
             .filter(|path| redirected.is_none() && disk && self.authorized_diagnostic_file(path));
+        if edit_revision.is_some() && lithe_protocol::cancellation::check().is_err() {
+            return Ok(());
+        }
+        let _indexing_order = edit_revision
+            .map(|_| self.lock_indexing_roots())
+            .transpose()?;
         let mut state = self.lock_state()?;
         if state.lifecycle != LspLifecycleState::Ready {
             return Ok(());
         }
-        let mut owner = None;
+        if let Some(revision) = edit_revision {
+            let buffer = redirected.as_deref().or(open.then_some(uri));
+            let Some(queue) = &state.remote_diagnostics else {
+                return Ok(());
+            };
+            if !queue.current(
+                revision,
+                self.diagnostic_policy_revision(),
+                buffer,
+                &state.linked_document_paths,
+                published.is_some(),
+            ) {
+                return Ok(());
+            }
+        }
         if redirected.is_none() && target.is_some() {
-            if oversized || (!admit && !items.is_empty()) {
+            if oversized {
                 lithe_diagnostics::core_events::note_dropped();
             }
-            if let Some(path) = &resolved {
-                // Keep the URI already sent to the host when the server
-                // changes spelling. Repeated publications replace one row.
-                owner = matching_diagnostic_key(
-                    &state.workspace_diagnostics,
-                    path,
-                    lithe_platform::Platform::HOST,
-                );
-            } else if self.withdraw_disk_diagnostics(&mut state, key, published.as_deref()) {
+            if resolved.is_none()
+                && self.clear_disk_diagnostics(&mut state, key, published.as_deref())
+            {
                 return Ok(());
             }
         }
@@ -363,7 +410,7 @@ impl RuntimeSession {
                 if state.workspace_diagnostics.remove(&uri).is_none() {
                     return Ok(());
                 }
-            } else if let Some(path) = resolved {
+            } else if let (Some(path), Some((_, reported))) = (resolved, target) {
                 // A stalled consumer may also have withdrawals queued for
                 // files no longer counted in the active set.
                 if !state.workspace_diagnostics.contains_key(&uri)
@@ -373,9 +420,13 @@ impl RuntimeSession {
                     lithe_diagnostics::core_events::note_dropped();
                     return Ok(());
                 }
-                state
-                    .workspace_diagnostics
-                    .insert(uri.clone(), path.to_owned());
+                state.workspace_diagnostics.insert(
+                    uri.clone(),
+                    DiskDiagnosticFile {
+                        real: path.to_owned(),
+                        reported,
+                    },
+                );
             }
         }
         push_diagnostics_event(self, &mut state, &uri, event.version, diagnostics);
@@ -385,6 +436,18 @@ impl RuntimeSession {
     /// The watcher and didOpen retain their original wire URIs. The withdrawal
     /// must use the exact key the host saw in the earlier disk publication.
     fn withdraw_disk_diagnostics(
+        &self,
+        state: &mut SessionState,
+        uri: &str,
+        resolved: Option<&Path>,
+    ) -> bool {
+        // A watcher or didOpen can also invalidate a report still in flight,
+        // even when the host has no disk diagnostics to withdraw yet.
+        state.invalidate_remote_diagnostics();
+        self.clear_disk_diagnostics(state, uri, resolved)
+    }
+
+    fn clear_disk_diagnostics(
         &self,
         state: &mut SessionState,
         uri: &str,
@@ -404,9 +467,10 @@ impl RuntimeSession {
         // A linked buffer can own a different URI from a previous disk
         // report. Remember its real target at publication time, even if it
         // was deleted before the watcher or the buffer took ownership.
-        state.workspace_diagnostics.retain(|published, real| {
-            if resolved.is_some_and(|p| same_diagnostic_file(real, p, platform))
-                || same_diagnostic_file(real, &path, platform)
+        state.workspace_diagnostics.retain(|published, file| {
+            if resolved.is_some_and(|p| same_diagnostic_file(&file.real, p, platform))
+                || same_diagnostic_file(&file.real, &path, platform)
+                || same_diagnostic_file(&file.reported, &path, platform)
                 || (platform.is_windows()
                     && lithe_document_uri::native_path_for_uri(published, platform).is_some_and(
                         |file| same_diagnostic_file(Path::new(&file), &path, platform),
@@ -482,6 +546,7 @@ impl RuntimeSession {
                 ));
             };
             state.hover_cache.clear();
+            state.invalidate_remote_diagnostics();
             state.linked_document_paths.remove(uri);
             cleared = state.client.diagnostics.contains_key(uri);
             if document.version == 0 {
@@ -559,6 +624,14 @@ fn resolved_file_of_uri(uri: &str) -> Option<PathBuf> {
     }
     let path = url::Url::parse(uri).ok()?.to_file_path().ok()?;
     lithe_workspace::fs::canonicalize(path).ok()
+}
+
+/// A server may replace an existing report through a link. Keep its
+/// latest spelling as well as the real file so either watcher notification
+/// can withdraw the original host key even after the link disappears.
+pub(crate) struct DiskDiagnosticFile {
+    pub(crate) real: PathBuf,
+    pub(crate) reported: PathBuf,
 }
 
 /// Remember both linked and ordinary open files. Either side of a server

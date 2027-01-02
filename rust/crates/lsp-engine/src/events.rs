@@ -597,6 +597,8 @@ pub(crate) fn fail_feature_requests(
 }
 
 pub(crate) fn clear_runtime_diagnostics(session: &RuntimeSession, state: &mut SessionState) {
+    // The following lifecycle event also wakes the idle diagnostics worker.
+    state.remote_diagnostics = None;
     for uri in std::mem::take(&mut state.workspace_diagnostics).into_keys() {
         push_diagnostics_event(session, state, &uri, None, Vec::new());
     }

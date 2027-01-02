@@ -244,6 +244,7 @@ impl LspEngine {
                 request_by_operation: BTreeMap::new(),
                 function_by_operation: BTreeMap::new(),
                 linked_document_paths: LinkedDocumentPaths::default(),
+                remote_diagnostics: None,
                 workspace_diagnostics: BTreeMap::new(),
                 pending_workspace_file_changes: BTreeMap::new(),
                 events: VecDeque::new(),
@@ -313,6 +314,9 @@ impl LspEngine {
         // Native owners learn the identity before initialize writes can fail.
         // They keep their package barrier until destroy verifies disposal.
         registered(&session_id);
+        if session.workspace_host.is_some() {
+            session.start_remote_diagnostics(|| {})?;
+        }
         session.spawn_readers(process.output, process.errors);
         session.spawn_monitor();
         session.spawn_outbound_maintenance();

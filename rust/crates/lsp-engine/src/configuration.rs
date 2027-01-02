@@ -84,6 +84,7 @@ pub(crate) fn apply_indexing_to_sessions(
         if *previous == roots && session.indexing_revision.load(Ordering::Acquire) == revision {
             continue;
         }
+        session.lock_state()?.invalidate_remote_diagnostics();
         let documents = session
             .lock_state()?
             .client
