@@ -781,6 +781,18 @@ pub enum LspCommand {
     MergeCompletions,
     /// Decides whether a language server may start automatically (`lsp.activationPolicy`).
     ActivationPolicy,
+    /// Chooses a language's server and merges the user's overrides
+    /// (`lsp.serverConfiguration.resolve`).
+    ServerConfigurationResolve,
+    /// Applies overrides to a server's launch plan (`lsp.serverConfiguration.plan`).
+    ServerConfigurationPlan,
+    /// Plans one run of a tuning script (`lsp.serverConfiguration.scriptRun`).
+    ServerConfigurationScriptRun,
+    /// Applies a tuning script's answer to a launch plan
+    /// (`lsp.serverConfiguration.applyScript`).
+    ServerConfigurationApplyScript,
+    /// Edits and formats a `servers.json` document (`lsp.serverConfiguration.edit`).
+    ServerConfigurationEdit,
     /// Filters, orders, and groups Problems tool-window diagnostics and lays the tree rows out
     /// (`lsp.problems.query`).
     ProblemsQuery,
@@ -1743,6 +1755,17 @@ impl CoreCommand {
             "lsp.builtinNavigation" => Some(Self::Lsp(LspCommand::BuiltinNavigation)),
             "lsp.mergeCompletions" => Some(Self::Lsp(LspCommand::MergeCompletions)),
             "lsp.activationPolicy" => Some(Self::Lsp(LspCommand::ActivationPolicy)),
+            "lsp.serverConfiguration.resolve" => {
+                Some(Self::Lsp(LspCommand::ServerConfigurationResolve))
+            }
+            "lsp.serverConfiguration.plan" => Some(Self::Lsp(LspCommand::ServerConfigurationPlan)),
+            "lsp.serverConfiguration.scriptRun" => {
+                Some(Self::Lsp(LspCommand::ServerConfigurationScriptRun))
+            }
+            "lsp.serverConfiguration.applyScript" => {
+                Some(Self::Lsp(LspCommand::ServerConfigurationApplyScript))
+            }
+            "lsp.serverConfiguration.edit" => Some(Self::Lsp(LspCommand::ServerConfigurationEdit)),
             "lsp.problems.query" => Some(Self::Lsp(LspCommand::ProblemsQuery)),
             "lsp.references.query" => Some(Self::Lsp(LspCommand::ReferencesQuery)),
             "lsp.references.lines" => Some(Self::Lsp(LspCommand::ReferencesLines)),

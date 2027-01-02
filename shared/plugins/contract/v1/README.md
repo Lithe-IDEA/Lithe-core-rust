@@ -352,12 +352,18 @@ The matcher reads text without starting a process.
 | `executesProjectCode` | `languageServers` 1. Whether the server runs code or configuration the workspace controls, such as build scripts it imports or project-local plugins it loads. Absent means `true`: the server starts only in a trusted workspace. Declare `false` only for a server that reads the project's files as text and runs nothing from them; see [Workspace trust](#workspace-trust). |
 | `requestMethods`, `commands`, `serializedCommands`, `forwardNotifications`, `state`, `remote` | What the plugin backend may ask of the running server and how the host keeps its state; see [Plugin-owned sessions](#plugin-owned-sessions). |
 
-One enabled plugin serves a language. Enabling a plugin, or confirming the
-installation of an enabled one, turns off every other enabled plugin whose newest
-installed version declares a language server for one of the same languages; the
-host tells the user which plugin it turned off and why. Two plugins can serve the
-same language as alternatives, for example a lightweight navigation server and a
-complete one, but never at the same time, so neither has to know the other.
+One language server runs for a language, and the user chooses it. Several enabled
+plugins can serve the same language, for example a lightweight navigation server
+and a complete one; they stay enabled together, and the user can also run a
+server no plugin declares. Without a choice the first plugin by ID serves the
+language. Enabling a plugin, or confirming the installation of an enabled one,
+makes its server the choice for the languages another enabled plugin serves too,
+unless the user chose a server of their own; the host tells the user and the
+choice can be changed back. The user's configuration can also replace the
+server's command, arguments, environment, `initializationOptions` and workspace
+configuration, so a plugin must not assume the running server is its own: a
+feature that needs the plugin's own server is refused while another one is
+selected.
 
 The host owns the language-server process lifecycle, the LSP session, and
 stopping the process when the provider is disabled. A build provider with its own

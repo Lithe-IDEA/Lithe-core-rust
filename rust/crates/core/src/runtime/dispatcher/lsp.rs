@@ -115,6 +115,31 @@ pub(super) fn dispatch(command: LspCommand, id: Option<String>, payload: Value) 
         LspCommand::ActivationPolicy => {
             plugin_response(id, payload, lithe_lsp_policy::activation::policy_command)
         }
+        LspCommand::ServerConfigurationResolve => plugin_response(
+            id,
+            payload,
+            lithe_lsp_policy::server_configuration::resolve_command,
+        ),
+        LspCommand::ServerConfigurationPlan => plugin_response(
+            id,
+            payload,
+            lithe_lsp_policy::server_configuration::plan_command,
+        ),
+        LspCommand::ServerConfigurationScriptRun => plugin_response(
+            id,
+            payload,
+            lithe_lsp_policy::server_configuration::script_run_command,
+        ),
+        LspCommand::ServerConfigurationApplyScript => plugin_response(
+            id,
+            payload,
+            lithe_lsp_policy::server_configuration::apply_script_command,
+        ),
+        LspCommand::ServerConfigurationEdit => plugin_response(
+            id,
+            payload,
+            lithe_lsp_policy::server_configuration::edit_command,
+        ),
         LspCommand::ProblemsQuery => {
             plugin_response(id, payload, lithe_lsp_policy::problems::query_command)
         }

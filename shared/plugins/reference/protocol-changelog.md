@@ -16,6 +16,8 @@
 
 - [#460](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/460) · [@Mucheen](https://github.com/Mucheen) · API-23、API-25（关联 [桌面 #3662](https://github.com/1lck/Lithe-IDEA/issues/3662)）。`diagnostics/read` 新增可选参数 `operationID`，允许在构建或运行超过 5 秒有界等待后按执行 ID 取回该次执行捕获的结构化编译错误（返回 `{operationID,state,exitCode,failureKind?,message?,errorCount,diagnostics,truncated}` 或 `OPERATION_EXPIRED`/`NOT_FOUND`）；`operations/list` 终态执行可选附带 `failureKind`、`errorCount`、`message` 摘要。省略 `operationID` 时原有工作区快照行为不变。沿用 `backend` 0、既有权限与错误码，无版本升版；四语 SDK 同步更新说明与类型/单元测试。
 
+- API-25 · 语言服务器可以由用户选择。[同一语言](../contract/v1/README.md#language-servers)的多个插件可以同时启用，运行哪个服务器由用户配置决定：启用或安装插件时，把它设为共有语言的选择，不再停用另一个插件；用户也可以运行没有插件声明的服务器，并覆盖启动参数。插件生命周期步骤 `displacePlugin` 改为 `selectLanguageServer`。清单字段、权限、错误码、四语 SDK 和能力版本不变。
+
 - API-27、API-25：[`editor/registerProviders`](../contract/v1/README.md#editor-language-feature-providers) 新增 provider 类型 `lineDecorations`（沿用 `editor.providers` 权限）：后端函数为整行返回背景色、行号栏竖条或两者，颜色来自注册时的 `styleLegend`，见 [schema](../contract/v1/editor-line-decorations.schema.json)。跨来源合并由 Core 的 `mergeLineDecorations` 完成。宿主用 `providerTypes` 声明是否支持，不支持时返回 `unsupportedOption`。不升版。
 
 - API-38：新增宿主方法 [`network/download`](../contract/v1/README.md#workflow-host-methods)（沿用 `network.request` 权限）：把 GET 响应写到上下文 `stateDirectory` 下的文件，立即返回 `subscriptionID`，进度和结果经 `subscriptions/notify` 送达，`subscriptions/dispose` 取消。可设超时、大小上限和 SHA-256；失败不留半个文件。不升版，无新错误码。

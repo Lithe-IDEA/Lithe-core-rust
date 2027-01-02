@@ -13,5 +13,6 @@ pub mod implementation_or_declaration;
 pub mod navigation_target;
 pub mod problems;
 pub mod references;
+pub mod server_configuration;
 pub mod workspace_edit_plan;
 mod workspace_scope;

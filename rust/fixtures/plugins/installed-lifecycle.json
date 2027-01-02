@@ -1,5 +1,5 @@
 {
-  "description": "plugins.installed.lifecycle: installed plugins' enablement and the ordered steps of a lifecycle action. Hosts carry the steps out on the action's plugin, except displacePlugin, which names the plugin it turns off. One enabled plugin serves a language: enabling or confirming the installation of a plugin turns off every other enabled plugin whose newest version serves one of the same languages.",
+  "description": "plugins.installed.lifecycle: installed plugins' enablement and the ordered steps of a lifecycle action, all on the action's plugin. Plugins serving the same language stay enabled together; newly enabling one makes its server the choice for the languages another enabled plugin serves too.",
   "cases": [
     {
       "name": "a plugin without a choice is disabled, per plugin not per version",
@@ -9,16 +9,10 @@
           { "pluginID": "example", "version": "1.1.0" },
           { "pluginID": "example", "version": "1.0.0" }
         ],
-        "choices": [
-          { "pluginID": "example", "enabled": true },
-          { "pluginID": "absent", "enabled": true }
-        ]
+        "choices": [{ "pluginID": "example", "enabled": true }, { "pluginID": "absent", "enabled": true }]
       },
       "response": {
-        "plugins": [
-          { "pluginID": "example", "enabled": true },
-          { "pluginID": "other", "enabled": false }
-        ],
+        "plugins": [{ "pluginID": "example", "enabled": true }, { "pluginID": "other", "enabled": false }],
         "changed": false,
         "steps": []
       }
@@ -45,11 +39,7 @@
         "choices": [{ "pluginID": "disabled", "enabled": false }],
         "action": { "kind": "confirmInstall", "pluginID": "disabled" }
       },
-      "response": {
-        "plugins": [{ "pluginID": "disabled", "enabled": false }],
-        "changed": false,
-        "steps": []
-      }
+      "response": { "plugins": [{ "pluginID": "disabled", "enabled": false }], "changed": false, "steps": [] }
     },
     {
       "name": "enabling records the choice",
@@ -71,11 +61,7 @@
         "choices": [{ "pluginID": "example", "enabled": true }],
         "action": { "kind": "enable", "pluginID": "example" }
       },
-      "response": {
-        "plugins": [{ "pluginID": "example", "enabled": true }],
-        "changed": false,
-        "steps": []
-      }
+      "response": { "plugins": [{ "pluginID": "example", "enabled": true }], "changed": false, "steps": [] }
     },
     {
       "name": "disabling records the choice before it stops the programs",
@@ -87,10 +73,7 @@
       "response": {
         "plugins": [{ "pluginID": "example", "enabled": false }],
         "changed": true,
-        "steps": [
-          { "kind": "recordChoice", "enabled": false },
-          { "kind": "stopPrograms" }
-        ]
+        "steps": [{ "kind": "recordChoice", "enabled": false }, { "kind": "stopPrograms" }]
       }
     },
     {
@@ -114,10 +97,7 @@
           { "pluginID": "other", "version": "1.0.0" },
           { "pluginID": "example", "version": "1.0.0" }
         ],
-        "choices": [
-          { "pluginID": "example", "enabled": false },
-          { "pluginID": "other", "enabled": true }
-        ],
+        "choices": [{ "pluginID": "example", "enabled": false }, { "pluginID": "other", "enabled": true }],
         "action": { "kind": "uninstall", "pluginID": "example" }
       },
       "response": {
@@ -149,29 +129,13 @@
       }
     },
     {
-      "name": "enabling a plugin turns off every other enabled plugin that serves one of its languages",
+      "name": "enabling a plugin selects its server for the languages other enabled plugins serve too",
       "request": {
         "installed": [
-          {
-            "pluginID": "complete",
-            "version": "1.2.0",
-            "languageServers": ["java", "jsp"]
-          },
-          {
-            "pluginID": "lightweight",
-            "version": "0.0.2",
-            "languageServers": ["java"]
-          },
-          {
-            "pluginID": "templates",
-            "version": "1.0.0",
-            "languageServers": ["jsp", "html"]
-          },
-          {
-            "pluginID": "unrelated",
-            "version": "0.1.3",
-            "languageServers": ["go"]
-          },
+          { "pluginID": "complete", "version": "1.2.0", "languageServers": ["java", "jsp"] },
+          { "pluginID": "lightweight", "version": "0.0.2", "languageServers": ["java"] },
+          { "pluginID": "templates", "version": "1.0.0", "languageServers": ["jsp", "html"] },
+          { "pluginID": "unrelated", "version": "0.1.3", "languageServers": ["go"] },
           { "pluginID": "plain", "version": "1.0.0" }
         ],
         "choices": [
@@ -186,41 +150,24 @@
       "response": {
         "plugins": [
           { "pluginID": "complete", "enabled": true },
-          { "pluginID": "lightweight", "enabled": false },
+          { "pluginID": "lightweight", "enabled": true },
           { "pluginID": "plain", "enabled": true },
-          { "pluginID": "templates", "enabled": false },
+          { "pluginID": "templates", "enabled": true },
           { "pluginID": "unrelated", "enabled": true }
         ],
         "changed": true,
         "steps": [
           { "kind": "recordChoice", "enabled": true },
-          {
-            "kind": "displacePlugin",
-            "pluginID": "lightweight",
-            "languageIDs": ["java"]
-          },
-          {
-            "kind": "displacePlugin",
-            "pluginID": "templates",
-            "languageIDs": ["jsp"]
-          }
+          { "kind": "selectLanguageServer", "languageIDs": ["java", "jsp"] }
         ]
       }
     },
     {
-      "name": "confirming an installation turns off an enabled plugin serving the same language",
+      "name": "confirming an installation selects its server and keeps the other plugin enabled",
       "request": {
         "installed": [
-          {
-            "pluginID": "lightweight",
-            "version": "0.0.2",
-            "languageServers": ["java"]
-          },
-          {
-            "pluginID": "complete",
-            "version": "1.2.0",
-            "languageServers": ["java"]
-          }
+          { "pluginID": "lightweight", "version": "0.0.2", "languageServers": ["java"] },
+          { "pluginID": "complete", "version": "1.2.0", "languageServers": ["java"] }
         ],
         "choices": [{ "pluginID": "lightweight", "enabled": true }],
         "action": { "kind": "confirmInstall", "pluginID": "complete" }
@@ -228,34 +175,22 @@
       "response": {
         "plugins": [
           { "pluginID": "complete", "enabled": true },
-          { "pluginID": "lightweight", "enabled": false }
+          { "pluginID": "lightweight", "enabled": true }
         ],
         "changed": true,
         "steps": [
           { "kind": "recordChoice", "enabled": true },
-          {
-            "kind": "displacePlugin",
-            "pluginID": "lightweight",
-            "languageIDs": ["java"]
-          }
+          { "kind": "selectLanguageServer", "languageIDs": ["java"] }
         ]
       }
     },
     {
-      "name": "confirming an update of an enabled plugin turns off a rival it now shares a language with",
+      "name": "confirming an update of an enabled plugin keeps the selected server",
       "request": {
         "installed": [
           { "pluginID": "complete", "version": "1.0.0" },
-          {
-            "pluginID": "complete",
-            "version": "1.1.0",
-            "languageServers": ["java"]
-          },
-          {
-            "pluginID": "lightweight",
-            "version": "0.0.2",
-            "languageServers": ["java"]
-          }
+          { "pluginID": "complete", "version": "1.1.0", "languageServers": ["java"] },
+          { "pluginID": "lightweight", "version": "0.0.2", "languageServers": ["java"] }
         ],
         "choices": [
           { "pluginID": "complete", "enabled": true },
@@ -266,32 +201,18 @@
       "response": {
         "plugins": [
           { "pluginID": "complete", "enabled": true },
-          { "pluginID": "lightweight", "enabled": false }
+          { "pluginID": "lightweight", "enabled": true }
         ],
         "changed": false,
-        "steps": [
-          {
-            "kind": "displacePlugin",
-            "pluginID": "lightweight",
-            "languageIDs": ["java"]
-          }
-        ]
+        "steps": []
       }
     },
     {
-      "name": "confirming an update of a disabled plugin turns nothing off",
+      "name": "confirming an update of a disabled plugin selects nothing",
       "request": {
         "installed": [
-          {
-            "pluginID": "complete",
-            "version": "1.2.0",
-            "languageServers": ["java"]
-          },
-          {
-            "pluginID": "lightweight",
-            "version": "0.0.2",
-            "languageServers": ["java"]
-          }
+          { "pluginID": "complete", "version": "1.2.0", "languageServers": ["java"] },
+          { "pluginID": "lightweight", "version": "0.0.2", "languageServers": ["java"] }
         ],
         "choices": [
           { "pluginID": "complete", "enabled": false },
@@ -312,26 +233,10 @@
       "name": "only the newest installed version's language servers count",
       "request": {
         "installed": [
-          {
-            "pluginID": "complete",
-            "version": "1.2.0",
-            "languageServers": ["java"]
-          },
-          {
-            "pluginID": "lightweight",
-            "version": "0.0.1",
-            "languageServers": ["java"]
-          },
-          {
-            "pluginID": "lightweight",
-            "version": "0.0.10",
-            "languageServers": []
-          },
-          {
-            "pluginID": "unversioned",
-            "version": "next",
-            "languageServers": ["java"]
-          },
+          { "pluginID": "complete", "version": "1.2.0", "languageServers": ["java"] },
+          { "pluginID": "lightweight", "version": "0.0.1", "languageServers": ["java"] },
+          { "pluginID": "lightweight", "version": "0.0.10", "languageServers": [] },
+          { "pluginID": "unversioned", "version": "next", "languageServers": ["java"] },
           { "pluginID": "unversioned", "version": "0.0.1" }
         ],
         "choices": [
@@ -351,24 +256,12 @@
       }
     },
     {
-      "name": "choices made before the rule enable only the first plugin by ID that serves a language",
+      "name": "every chosen plugin is enabled even when two serve a language",
       "request": {
         "installed": [
-          {
-            "pluginID": "complete",
-            "version": "1.2.0",
-            "languageServers": ["java"]
-          },
-          {
-            "pluginID": "lightweight",
-            "version": "0.0.2",
-            "languageServers": ["java"]
-          },
-          {
-            "pluginID": "unrelated",
-            "version": "0.1.3",
-            "languageServers": ["go"]
-          }
+          { "pluginID": "complete", "version": "1.2.0", "languageServers": ["java"] },
+          { "pluginID": "lightweight", "version": "0.0.2", "languageServers": ["java"] },
+          { "pluginID": "unrelated", "version": "0.1.3", "languageServers": ["go"] }
         ],
         "choices": [
           { "pluginID": "complete", "enabled": true },
@@ -379,7 +272,7 @@
       "response": {
         "plugins": [
           { "pluginID": "complete", "enabled": true },
-          { "pluginID": "lightweight", "enabled": false },
+          { "pluginID": "lightweight", "enabled": true },
           { "pluginID": "unrelated", "enabled": true }
         ],
         "changed": false,
@@ -387,19 +280,11 @@
       }
     },
     {
-      "name": "enabling the plugin the earlier choices left off turns the other off",
+      "name": "enabling an enabled plugin again selects nothing",
       "request": {
         "installed": [
-          {
-            "pluginID": "complete",
-            "version": "1.2.0",
-            "languageServers": ["java"]
-          },
-          {
-            "pluginID": "lightweight",
-            "version": "0.0.2",
-            "languageServers": ["java"]
-          }
+          { "pluginID": "complete", "version": "1.2.0", "languageServers": ["java"] },
+          { "pluginID": "lightweight", "version": "0.0.2", "languageServers": ["java"] }
         ],
         "choices": [
           { "pluginID": "complete", "enabled": true },
@@ -409,33 +294,19 @@
       },
       "response": {
         "plugins": [
-          { "pluginID": "complete", "enabled": false },
+          { "pluginID": "complete", "enabled": true },
           { "pluginID": "lightweight", "enabled": true }
         ],
         "changed": false,
-        "steps": [
-          {
-            "kind": "displacePlugin",
-            "pluginID": "complete",
-            "languageIDs": ["java"]
-          }
-        ]
+        "steps": []
       }
     },
     {
-      "name": "disabling the plugin that serves a language leaves the other's choice to take over",
+      "name": "disabling a plugin leaves the other plugin serving the language enabled",
       "request": {
         "installed": [
-          {
-            "pluginID": "complete",
-            "version": "1.2.0",
-            "languageServers": ["java"]
-          },
-          {
-            "pluginID": "lightweight",
-            "version": "0.0.2",
-            "languageServers": ["java"]
-          }
+          { "pluginID": "complete", "version": "1.2.0", "languageServers": ["java"] },
+          { "pluginID": "lightweight", "version": "0.0.2", "languageServers": ["java"] }
         ],
         "choices": [
           { "pluginID": "complete", "enabled": true },
@@ -449,10 +320,7 @@
           { "pluginID": "lightweight", "enabled": true }
         ],
         "changed": true,
-        "steps": [
-          { "kind": "recordChoice", "enabled": false },
-          { "kind": "stopPrograms" }
-        ]
+        "steps": [{ "kind": "recordChoice", "enabled": false }, { "kind": "stopPrograms" }]
       }
     },
     {
@@ -471,12 +339,43 @@
     }
   ],
   "invalid": [
-    { "name": "an empty action plugin ID", "request": { "installed": [], "action": { "kind": "enable", "pluginID": "" } } },
-    { "name": "an empty installed version", "request": { "installed": [{ "pluginID": "example", "version": "" }] } },
-    { "name": "a repeated installed version", "request": { "installed": [{ "pluginID": "example", "version": "1.0.0" }, { "pluginID": "example", "version": "1.0.0" }] } },
-    { "name": "two choices for one plugin", "request": { "installed": [], "choices": [{ "pluginID": "example", "enabled": true }, { "pluginID": "example", "enabled": false }] } },
-    { "name": "an unknown action", "request": { "installed": [], "action": { "kind": "reinstall", "pluginID": "example" } } },
-    { "name": "an empty language server ID", "request": { "installed": [{ "pluginID": "example", "version": "1.0.0", "languageServers": [""] }] } },
-    { "name": "a language served twice by one version", "request": { "installed": [{ "pluginID": "example", "version": "1.0.0", "languageServers": ["java", "java"] }] } }
+    {
+      "name": "an empty action plugin ID",
+      "request": { "installed": [], "action": { "kind": "enable", "pluginID": "" } }
+    },
+    {
+      "name": "an empty installed version",
+      "request": { "installed": [{ "pluginID": "example", "version": "" }] }
+    },
+    {
+      "name": "a repeated installed version",
+      "request": {
+        "installed": [
+          { "pluginID": "example", "version": "1.0.0" },
+          { "pluginID": "example", "version": "1.0.0" }
+        ]
+      }
+    },
+    {
+      "name": "two choices for one plugin",
+      "request": {
+        "installed": [],
+        "choices": [{ "pluginID": "example", "enabled": true }, { "pluginID": "example", "enabled": false }]
+      }
+    },
+    {
+      "name": "an unknown action",
+      "request": { "installed": [], "action": { "kind": "reinstall", "pluginID": "example" } }
+    },
+    {
+      "name": "an empty language server ID",
+      "request": { "installed": [{ "pluginID": "example", "version": "1.0.0", "languageServers": [""] }] }
+    },
+    {
+      "name": "a language served twice by one version",
+      "request": {
+        "installed": [{ "pluginID": "example", "version": "1.0.0", "languageServers": ["java", "java"] }]
+      }
+    }
   ]
 }
