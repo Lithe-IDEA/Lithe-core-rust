@@ -367,7 +367,7 @@ impl RuntimeSession {
     fn validate_remote_diagnostics(
         &self,
         item: Publication,
-        after_policy_check: impl FnOnce(),
+        after_policy_check: &mut dyn FnMut(),
     ) -> Result<(), CoreError> {
         let Some(message) = item.message else {
             return self.withdraw_linked_diagnostics(&item.uri);
@@ -386,7 +386,7 @@ impl RuntimeSession {
             )
             .with_details(error.to_string())
         })?;
-        self.apply_diagnostics(&value, bytes, item.edit_revision, after_policy_check)
+        self.apply_diagnostics(&value, bytes, item.edit_revision, after_policy_check, true)
     }
 
     /// Wait for both queued and in-flight work, including discarded reports.

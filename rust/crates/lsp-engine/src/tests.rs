@@ -8766,6 +8766,8 @@ fn buffer_withdrawal_survives_workspace_queue_and_watcher_overflow() {
         "project burst",
         "watcher burst",
         "same file",
+        "in-flight same file",
+        "in-flight unrelated file",
         "policy",
         "in-flight policy",
     ] {
@@ -8814,13 +8816,14 @@ fn check_buffer_withdrawal(change: &str, kind: &str) {
         diagnostic_events(&session),
         vec![(buffer.to_owned(), vec!["visible".to_owned()])]
     );
-    if change == "in-flight policy" {
+    let in_flight = change.starts_with("in-flight ");
+    if in_flight {
         queue_diagnostics(&session, &reported, json!(1), "");
     } else {
         queue_diagnostics(&session, "untitled:barrier", Value::Null, "ignored");
     }
     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
-    if change != "in-flight policy" {
+    if !in_flight {
         queue_diagnostics(&session, &reported, json!(1), "");
     }
     let files =
@@ -8828,10 +8831,14 @@ fn check_buffer_withdrawal(change: &str, kind: &str) {
     if matches!(change, "policy" | "in-flight policy") {
         policy.exclude(&["unrelated"]);
         apply_indexing_to_sessions(&root, vec![session.clone()]).unwrap();
-    } else if change == "same file" {
+    } else if change.ends_with("file") {
         session
             .workspace_files_changed(vec![WorkspaceFileChange {
-                uri: reported.clone(),
+                uri: if change == "in-flight unrelated file" {
+                    "file:///workspace/another.go".to_owned()
+                } else {
+                    reported.clone()
+                },
                 kind: WorkspaceFileChangeKind::Changed,
             }])
             .unwrap();

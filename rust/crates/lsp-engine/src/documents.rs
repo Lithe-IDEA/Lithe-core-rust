@@ -224,7 +224,8 @@ impl RuntimeSession {
         message: &Value,
         bytes: usize,
         edit_revision: u64,
-        after_policy_check: impl FnOnce(),
+        after_policy_check: &mut dyn FnMut(),
+        retry_withdrawal: bool,
     ) -> Result<(), CoreError> {
         let Some(uri) = message.pointer("/params/uri").and_then(Value::as_str) else {
             return Ok(());
@@ -271,7 +272,6 @@ impl RuntimeSession {
         let key = target.as_ref().map_or(uri, |(key, _)| key.as_str());
         let excluded =
             lithe_project::indexing::uri_is_excluded(&self.root_uri, key).unwrap_or(true);
-        after_policy_check();
         let oversized =
             bytes > MAX_WORKSPACE_DIAGNOSTIC_BYTES || items.len() > MAX_DIAGNOSTICS_PER_FILE;
         let disk = target.is_some() && !excluded && !oversized && !items.is_empty();
@@ -319,6 +319,7 @@ impl RuntimeSession {
                 }
             }
         }
+        after_policy_check();
         let redirected = if let Some(path) = published.as_deref() {
             let paths = pending
                 .into_iter()
@@ -395,6 +396,19 @@ impl RuntimeSession {
             || !queue.current(edit_revision, self.diagnostic_policy_revision(), buffer)
         {
             return Ok(());
+        }
+        if retry_withdrawal
+            && open.is_none()
+            && items.is_empty()
+            && !queue.paths_current(checked_revision)
+            && queue.known_alias(uri)
+        {
+            // A watcher can advance ownership during slow path resolution.
+            // Recheck the original frame once, outside both locks. Keep its
+            // edit revision so a reopen cannot inherit the withdrawal.
+            drop(state);
+            drop(_indexing_order);
+            return self.apply_diagnostics(message, bytes, edit_revision, &mut || {}, false);
         }
         if open.is_none()
             && (recheck_alias || !queue.tracks_ownership(edit_revision))
