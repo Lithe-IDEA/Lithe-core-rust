@@ -52,6 +52,11 @@ impl RuntimeSession {
             );
             return Ok(());
         }
+        // URI mapping passes through a native path. Reject ambiguous file
+        // identities before it can discard a query or decode a separator.
+        if self.workspace_host.is_some() && !can_map_diagnostic_uri(&value) {
+            return Ok(());
+        }
         // Only a remote workspace rewrites the message; a local one keeps the
         // value parsed above instead of parsing the same text again.
         let value = match &self.workspace_host {

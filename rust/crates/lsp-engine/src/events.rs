@@ -597,7 +597,7 @@ pub(crate) fn fail_feature_requests(
 }
 
 pub(crate) fn clear_runtime_diagnostics(session: &RuntimeSession, state: &mut SessionState) {
-    for uri in std::mem::take(&mut state.workspace_diagnostics) {
+    for uri in std::mem::take(&mut state.workspace_diagnostics).into_keys() {
         push_diagnostics_event(session, state, &uri, None, Vec::new());
     }
     let diagnostics: Vec<_> = state.client.diagnostics.keys().cloned().collect();

@@ -2108,6 +2108,84 @@ fn workspace_diagnostics_do_not_follow_encoded_path_separators() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn workspace_diagnostics_transfer_to_a_linked_buffer() {
+    let workspace = TemporaryWorkspace::recursive("diagnostic-linked-buffer");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness.server.complete_initialize(ready_capabilities());
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let real = workspace.root.join("reactor/module-a/nested/main.go");
+    let link = workspace.root.join("link.go");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let uri = url::Url::from_file_path(real).unwrap().to_string();
+    let linked = url::Url::from_file_path(link).unwrap().to_string();
+    publish_diagnostics(&session, &uri, Value::Null, "disk");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(uri.clone(), vec!["disk".to_owned()])]
+    );
+    harness.sync(&linked, "package main");
+    assert_eq!(diagnostic_events(&session), vec![(uri.clone(), vec![])]);
+    publish_diagnostics(&session, &uri, json!(1), "buffer");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(linked.clone(), vec!["buffer".to_owned()])]
+    );
+    publish_diagnostics(&session, &uri, Value::Null, "");
+    assert_eq!(diagnostic_events(&session), vec![(linked, vec![])]);
+    assert!(session
+        .lock_state()
+        .unwrap()
+        .workspace_diagnostics
+        .is_empty());
+}
+
+#[test]
+fn workspace_diagnostics_keep_file_identity_before_remote_mapping() {
+    use lithe_platform::Platform;
+    for platform in Platform::ALL {
+        assert!(has_encoded_separator(
+            "file:///src/nested%2fmain.go",
+            platform
+        ));
+        assert_eq!(
+            has_encoded_separator("file:///src/nested%5Cmain.go", platform),
+            platform.is_windows()
+        );
+        assert_eq!(
+            same_diagnostic_file(Path::new("Src/Main.go"), Path::new("src/main.go"), platform),
+            platform.is_windows()
+        );
+        assert!(!same_diagnostic_file(
+            Path::new("src/main.go"),
+            Path::new("src/main.go.bak"),
+            platform
+        ));
+    }
+    for diagnostics in [json!([]), json!([{"message":"disk"}])] {
+        let publication = |uri: &str| {
+            json!({"method":"textDocument/publishDiagnostics",
+            "params":{"uri":uri, "diagnostics": diagnostics}})
+        };
+        for uri in [
+            "file:///src/nested%2Fmain.go",
+            "file:///src/main.go?q",
+            "file:///src/main.go#fragment",
+        ] {
+            assert!(!can_map_diagnostic_uri(&publication(uri)));
+        }
+        assert!(can_map_diagnostic_uri(&publication(
+            "file:///src/main%23%3F.go"
+        )));
+        assert!(can_map_diagnostic_uri(&publication("untitled:buffer")));
+    }
+    assert!(can_map_diagnostic_uri(
+        &json!({"method":"textDocument/hover"})
+    ));
+}
+
 #[test]
 fn workspace_diagnostics_capacity_allows_replacement_and_withdrawal() {
     let workspace = TemporaryWorkspace::recursive("diagnostics-limit");
@@ -2124,7 +2202,10 @@ fn workspace_diagnostics_capacity_allows_replacement_and_withdrawal() {
     {
         let mut state = session.lock_state().unwrap();
         for index in 1..MAX_WORKSPACE_DIAGNOSTIC_FILES {
-            state.workspace_diagnostics.insert(format!("{uri}.{index}"));
+            state.workspace_diagnostics.insert(
+                format!("{uri}.{index}"),
+                workspace.root.join(format!("other-{index}")),
+            );
         }
     }
     publish_diagnostics(&session, &other, Value::Null, "over budget");
@@ -2189,8 +2270,9 @@ fn workspace_diagnostics_require_an_included_file_in_the_session_root() {
     );
     policy.exclude(&["reactor"]);
     apply_indexing_to_sessions(&root, vec![session.clone()]).unwrap();
+    assert_eq!(diagnostic_events(&session), vec![(uri.clone(), vec![])]);
     publish(&uri);
-    assert_eq!(diagnostic_events(&session), vec![(uri, vec![])]);
+    assert!(diagnostic_events(&session).is_empty());
 }
 
 /// Criterion 8: diagnostics for a stale document version are ignored.

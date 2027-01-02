@@ -244,7 +244,7 @@ impl LspEngine {
                 request_by_operation: BTreeMap::new(),
                 function_by_operation: BTreeMap::new(),
                 linked_document_paths: LinkedDocumentPaths::default(),
-                workspace_diagnostics: BTreeSet::new(),
+                workspace_diagnostics: BTreeMap::new(),
                 pending_workspace_file_changes: BTreeMap::new(),
                 events: VecDeque::new(),
                 next_sequence: 1,

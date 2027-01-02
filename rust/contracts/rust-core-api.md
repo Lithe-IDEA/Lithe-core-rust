@@ -4734,8 +4734,13 @@ include `stateChanged`, `featuresChanged`, `diagnostics`,
 most once with either `result` or a structured runtime error containing
 provider/session, stage, optional method/document/request, stable code, and
 optional process-exit detail. Late responses after cancellation or deadline
-are ignored. Diagnostics are accepted only for documents open in the current
-session, and versioned diagnostics must match the current document version.
+are ignored. Versioned diagnostics must match a document open at that version in the
+current session. Language servers may also publish unversioned diagnostics for
+readable, included regular files under the workspace root. The session tracks up
+to 512 such files, with at most 1,000 diagnostics and 128 KiB per publication.
+Opening the file, a watched change, exclusion or session shutdown invalidates
+its disk report. An empty publication withdraws the previous report. These
+events do not open a document or create a buffer version.
 
 The client reducer, raw JSON-RPC message, frame, and parser functions are
 internal Rust implementation seams; they are not public application commands.

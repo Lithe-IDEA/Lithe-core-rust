@@ -102,7 +102,7 @@ pub(crate) fn apply_indexing_to_sessions(
                 .client
                 .diagnostics
                 .keys()
-                .chain(&state.workspace_diagnostics)
+                .chain(state.workspace_diagnostics.keys())
                 .cloned()
                 .collect::<Vec<_>>()
         };

@@ -75,7 +75,7 @@ pub(crate) struct SessionState {
     pub(crate) linked_document_paths: LinkedDocumentPaths,
     /// Unopened files with outstanding diagnostics. Only the host keeps their
     /// payloads. The engine needs the identities to withdraw invalidated results.
-    pub(crate) workspace_diagnostics: BTreeSet<String>,
+    pub(crate) workspace_diagnostics: BTreeMap<String, PathBuf>,
     /// Latest workspace event per URI observed before protocol initialization.
     /// The engine owns and drains this queue exactly once after `initialized`.
     pub(crate) pending_workspace_file_changes: BTreeMap<String, WorkspaceFileChangeKind>,
