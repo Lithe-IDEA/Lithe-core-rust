@@ -30,6 +30,20 @@ try {
 
 `showInputBox` 的 `password:true` 用于明确向用户索取一个秘密，不预填、不记录；保存应调用本插件的 `credentials.set`。HTTP 不自动读取浏览器 Cookie，也不共享其他插件或宿主业务的凭据。默认返回重定向而不跟随，插件检查状态后自行决定下一步。网络请求由桌面发出，远程后端需要访问远端网络时使用自己的网络实现。
 
+大文件用 `network.download`，不要用 `network.request` 分块拼接：
+
+```js
+const download = await host.network.download(workspace, {
+  url: 'https://example.com/driver.jar', path: 'drivers/driver.jar', sha256: expectedDigest,
+}, event => {
+  if (event.state === 'finished') useDriver(event.path);
+  else if (event.state === 'failed') showFailure(event.code, event.reason);
+});
+// 取消：await download.dispose();
+```
+
+`path` 相对 `stateDirectory`，宿主只在全部下载并校验通过后才替换已有文件。
+
 状态项的 `commandID` 只能引用本插件清单声明的命令。资源预览按 Markdown 或 HTML 的扩展名选择对应方法；省略呈现方式时显示编辑器和预览。浏览器打开资源默认要求缓冲区已保存；仅在明确希望打开磁盘旧内容时传 `unsaved: "openSavedFile"`，宿主不会自动保存。
 
 树先返回已加载条目和 `cursor`。`expand` 再加载某父节点的子项；`loadMore` 返回累积范围或补丁，并更新 cursor。`views.refresh(workspace,{instance:event.instance})` 使当前显示失效；刷新后使用稳定 item ID 保留选择和展开。不要把每页当成新的整棵树而丢掉先前条目。需要跨原生库视图同步状态（例如切换账号、撤销授权或修改偏好）时，由后端保存权威状态并调用 `views.notify(topic, payload?, context?)`（复用 `views.refresh` 权限）广播有界通知，视图在可见时经 `lithe_native_notify` 接收并按需刷新。
@@ -46,7 +60,12 @@ Quick pick returns stable IDs or null on dismissal; input distinguishes an
 accepted empty string from cancellation. Password fields never prefill secrets.
 Use the plugin's credentials service for storage. HTTP uses desktop proxy and
 certificate policy, has no browser cookie jar, returns redirects without following,
-and bounds time and bytes. It does not grant authentication sessions or downloads.
+and bounds time and bytes. It does not grant authentication sessions.
+
+Use `network.download` for large content. It writes the answer to a file below
+the context's `stateDirectory`, reports `progress` and one `finished` or
+`failed` event, and replaces an existing file only after the whole download
+passed its checks. Dispose the subscription to cancel.
 
 Create output/progress per task and release them when finished. The subscription
 ID returned by progress creation is also its progress ID. SDK end methods dispose

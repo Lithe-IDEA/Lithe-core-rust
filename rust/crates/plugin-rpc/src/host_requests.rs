@@ -378,6 +378,22 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         permission: Some("network.request"),
         params: HostParams::Workflow,
     },
+    // Plan API-38: a file too large for an answer, written by the host and
+    // followed through a subscription.
+    HostMethod {
+        method: "lithe/host/network/download",
+        service: "network",
+        permission: Some("network.request"),
+        params: HostParams::Workflow,
+    },
+    // Plan API-27: themes the backend makes while it runs, selectable until the
+    // subscription ends.
+    HostMethod {
+        method: "lithe/host/themes/register",
+        service: "themes",
+        permission: Some("themes.register"),
+        params: HostParams::Workflow,
+    },
     HostMethod {
         method: RUN_START,
         service: HOST_SERVICE_RUN,

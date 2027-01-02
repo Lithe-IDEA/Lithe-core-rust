@@ -8,6 +8,8 @@
 //! Core never interprets selectors, function names or tool-specific payloads.
 
 use crate::actions::{normalize_names, uri, Location, LspPosition, LspRange};
+use crate::line_decorations::{self, LineStyle};
+use crate::snippets;
 use lithe_plugin_model::is_function_id;
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,7 @@ pub const PROVIDER_TYPES: &[&str] = &[
     "foldingRange",
     "semanticTokens",
     "colorDecorations",
+    "lineDecorations",
     "documentLink",
 ];
 
@@ -54,7 +57,7 @@ fn budget_ms(kind: &str) -> u64 {
     }
 }
 
-fn invalid(message: impl Into<String>) -> CoreError {
+pub(crate) fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::new(ErrorCode::InvalidRequest, message)
 }
 
@@ -106,6 +109,8 @@ struct Provider {
     legend: Option<Legend>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color_legend: Option<Vec<DecorationColor>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    style_legend: Option<Vec<LineStyle>>,
     #[serde(default, skip_deserializing)]
     budget_ms: u64,
 }
@@ -136,6 +141,9 @@ struct Payload {
     /// For a color decoration result, the colors declared by its registration.
     #[serde(default)]
     color_legend: Option<Vec<DecorationColor>>,
+    /// For a line decoration result, the styles declared by its registration.
+    #[serde(default)]
+    style_legend: Option<Vec<LineStyle>>,
 }
 
 fn registration(value: Value, types: &[String]) -> Result<Value, CoreError> {
@@ -205,6 +213,15 @@ fn registration(value: Value, types: &[String]) -> Result<Value, CoreError> {
                     && provider.color_legend.is_none()
                     && provider.legend.as_ref().is_some_and(legend_valid)
             }
+            "lineDecorations" => {
+                provider.trigger_characters.is_empty()
+                    && provider.legend.is_none()
+                    && provider.color_legend.is_none()
+                    && provider
+                        .style_legend
+                        .as_deref()
+                        .is_some_and(line_decorations::legend_valid)
+            }
             "colorDecorations" => {
                 provider.trigger_characters.is_empty()
                     && provider.legend.is_none()
@@ -219,6 +236,8 @@ fn registration(value: Value, types: &[String]) -> Result<Value, CoreError> {
                     && provider.color_legend.is_none()
             }
         };
+        let options_fit =
+            options_fit && (kind == "lineDecorations" || provider.style_legend.is_none());
         if !is_function_id(&provider.function) || !options_fit {
             return Err(invalid(format!("Invalid {kind} provider options.")));
         }
@@ -263,7 +282,7 @@ fn color_legend_valid(colors: &[DecorationColor]) -> bool {
         })
 }
 
-fn hex_color_valid(value: &str) -> bool {
+pub(crate) fn hex_color_valid(value: &str) -> bool {
     value.len() == 7
         && value.starts_with('#')
         && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -380,7 +399,7 @@ fn documentation(value: &Value) -> Option<Value> {
 /// `null`, a `CompletionItem[]` or a `CompletionList`, normalized to
 /// `{ isIncomplete, items }`. Only presentation and edit fields are kept:
 /// there is no resolve round trip and no command.
-fn completion(value: Value) -> Result<Value, CoreError> {
+pub(crate) fn completion(value: Value) -> Result<Value, CoreError> {
     let (incomplete, items) = match value {
         Value::Null => (false, Vec::new()),
         Value::Array(items) => (false, items),
@@ -897,7 +916,8 @@ fn merge_definitions(value: Value) -> Result<Value, CoreError> {
 
 /// Validates a provider registration or one provider function's result.
 /// Results come back normalized. Merge kinds apply deterministic cross-source
-/// rules for definitions and color decorations. No I/O occurs.
+/// rules for definitions, color decorations and line decorations, and
+/// `snippetCompletions` offers declared snippets. No I/O occurs.
 pub fn decode_command(payload: Value) -> Result<Value, CoreError> {
     let payload: Payload = serde_json::from_value(payload)
         .map_err(|_| invalid("Invalid editor provider validation payload."))?;
@@ -910,6 +930,8 @@ pub fn decode_command(payload: Value) -> Result<Value, CoreError> {
         }
         ("mergeDefinitions", None) => merge_definitions(payload.value),
         ("mergeColorDecorations", None) => merge_color_decorations(payload.value),
+        ("mergeLineDecorations", None) => line_decorations::merge(payload.value),
+        ("snippetCompletions", None) => snippets::completions(payload.value),
         ("result", Some(kind)) => Ok(json!({ "result": match kind {
             "definition" => definition(payload.value)?,
             "hover" => hover(payload.value)?,
@@ -918,6 +940,7 @@ pub fn decode_command(payload: Value) -> Result<Value, CoreError> {
             "foldingRange" => folding_range(payload.value)?,
             "semanticTokens" => semantic_tokens(payload.value, payload.legend.as_ref())?,
             "colorDecorations" => color_decorations(payload.value, payload.color_legend.as_deref())?,
+            "lineDecorations" => line_decorations::result(payload.value, payload.style_legend.as_deref())?,
             "documentLink" => document_link(payload.value)?,
             _ => return Err(invalid("Unknown editor provider type.")),
         }})),
@@ -1352,6 +1375,9 @@ mod tests {
             if let Some(color_legend) = case.get("colorLegend") {
                 payload["colorLegend"] = color_legend.clone();
             }
+            if let Some(style_legend) = case.get("styleLegend") {
+                payload["styleLegend"] = style_legend.clone();
+            }
             let decoded = decode_command(payload);
             match case["expected"]["status"].as_str().unwrap() {
                 "accepted" => assert_eq!(
@@ -1362,17 +1388,25 @@ mod tests {
                 _ => assert!(decoded.is_err(), "{name}"),
             }
         }
-        for case in fixture["merges"].as_array().unwrap() {
-            let name = case["name"].as_str().unwrap();
-            let decoded =
-                decode_command(json!({"kind":"mergeColorDecorations","value":case["value"]}));
-            match case["expected"]["status"].as_str().unwrap() {
-                "accepted" => assert_eq!(
-                    decoded.unwrap_or_else(|error| panic!("{name}: {error:?}"))["decorations"],
-                    case["expected"]["decorations"],
-                    "{name}"
-                ),
-                _ => assert!(decoded.is_err(), "{name}"),
+        for (cases, kind, outputs) in [
+            ("merges", "mergeColorDecorations", &["decorations"][..]),
+            (
+                "lineMerges",
+                "mergeLineDecorations",
+                &["backgrounds", "gutters"][..],
+            ),
+        ] {
+            for case in fixture[cases].as_array().unwrap() {
+                let name = case["name"].as_str().unwrap();
+                let decoded = decode_command(json!({"kind":kind,"value":case["value"]}));
+                if case["expected"]["status"] != "accepted" {
+                    assert!(decoded.is_err(), "{name}");
+                    continue;
+                }
+                let decoded = decoded.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+                for output in outputs {
+                    assert_eq!(decoded[output], case["expected"][output], "{name}");
+                }
             }
         }
     }

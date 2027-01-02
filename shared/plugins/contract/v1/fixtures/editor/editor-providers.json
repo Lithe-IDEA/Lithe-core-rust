@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "description": "lithe/host/editor/registerProviders validation. `host.providerTypes` is what the host declared in getCapabilities (`services.editor.options.providerTypes`). Registration cases carry method params without `context`; result cases carry provider results and the normalized value the host merges. Positions are zero-based LSP positions. Color decoration results use single-line UTF-16 ranges, and merge cases define deterministic source priority. A rejected registration names the host failure code; a rejected result is dropped whole.",
+  "description": "lithe/host/editor/registerProviders validation. `host.providerTypes` is what the host declared in getCapabilities (`services.editor.options.providerTypes`). Registration cases carry method params without `context`; result cases carry provider results and the normalized value the host merges. Positions are zero-based LSP positions. Color decoration results use single-line UTF-16 ranges, line decoration results use zero-based, inclusive line ranges, and merge cases (`merges` for colors, `lineMerges` for lines) define deterministic source priority. A rejected registration names the host failure code; a rejected result is dropped whole.",
   "host": {
-    "providerTypes": ["definition", "hover", "completion", "codeLens", "foldingRange", "semanticTokens", "colorDecorations", "documentLink"]
+    "providerTypes": ["definition", "hover", "completion", "codeLens", "foldingRange", "semanticTokens", "colorDecorations", "lineDecorations", "documentLink"]
   },
   "registrations": [
     {
@@ -97,6 +97,21 @@
       "name": "a provider function has no slash",
       "params": {"id": "message-keys", "selector": {"fileExtensions": ["properties"]}, "providers": {"hover": {"function": "keys/hover"}}},
       "expected": {"status": "rejected", "code": "plugin.host.invalidParams"}
+    },
+    {
+      "name": "line decorations declare a background, a gutter bar or both",
+      "params": {"id": "coverage", "selector": {"languages": ["sample"]}, "providers": {"lineDecorations": {"function": "coverage.lines", "styleLegend": [{"id": "covered", "background": {"light": "#E6F4EA", "dark": "#1E3A28"}, "gutter": {"light": "#34A853", "dark": "#57BB8A"}}, {"id": "missed", "gutter": {"light": "#EA4335", "dark": "#F28B82"}}]}}},
+      "expected": {"status": "accepted", "registration": {"id": "coverage", "selector": {"languages": ["sample"], "fileExtensions": [], "fileNames": []}, "providers": {"lineDecorations": {"function": "coverage.lines", "styleLegend": [{"id": "covered", "background": {"light": "#E6F4EA", "dark": "#1E3A28"}, "gutter": {"light": "#34A853", "dark": "#57BB8A"}}, {"id": "missed", "gutter": {"light": "#EA4335", "dark": "#F28B82"}}], "budgetMs": 2000}}}}
+    },
+    {
+      "name": "a line decoration style draws something",
+      "params": {"id": "coverage", "selector": {"languages": ["sample"]}, "providers": {"lineDecorations": {"function": "coverage.lines", "styleLegend": [{"id": "covered"}]}}},
+      "expected": {"status": "rejected", "code": "plugin.host.invalidParams"}
+    },
+    {
+      "name": "a style legend belongs to line decorations only",
+      "params": {"id": "coverage", "selector": {"languages": ["sample"]}, "providers": {"hover": {"function": "coverage.hover", "styleLegend": [{"id": "covered", "background": {"light": "#E6F4EA", "dark": "#1E3A28"}, "gutter": {"light": "#34A853", "dark": "#57BB8A"}}, {"id": "missed", "gutter": {"light": "#EA4335", "dark": "#F28B82"}}]}}},
+      "expected": {"status": "rejected", "code": "plugin.host.invalidParams"}
     }
   ],
   "results": [
@@ -188,6 +203,24 @@
       "type": "documentLink",
       "value": [ { "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 4 } }, "target": "file:///workspace/messages.properties", "tooltip": "Open bundle" } ],
       "expected": { "status": "accepted", "value": { "links": [ { "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 4 } }, "target": "file:///workspace/messages.properties", "tooltip": "Open bundle" } ] } }
+    },
+    {
+      "name": "line decorations come back in line order",
+      "type": "lineDecorations", "styleLegend": [{"id": "covered", "background": {"light": "#E6F4EA", "dark": "#1E3A28"}, "gutter": {"light": "#34A853", "dark": "#57BB8A"}}, {"id": "missed", "gutter": {"light": "#EA4335", "dark": "#F28B82"}}],
+      "value": {"decorations": [{"startLine": 8, "endLine": 8, "styleId": "missed"}, {"startLine": 2, "endLine": 5, "styleId": "covered"}]},
+      "expected": {"status": "accepted", "value": {"decorations": [{"startLine": 2, "endLine": 5, "styleId": "covered"}, {"startLine": 8, "endLine": 8, "styleId": "missed"}]}}
+    },
+    {
+      "name": "line decorations reject unknown styles",
+      "type": "lineDecorations", "styleLegend": [{"id": "covered", "background": {"light": "#E6F4EA", "dark": "#1E3A28"}, "gutter": {"light": "#34A853", "dark": "#57BB8A"}}, {"id": "missed", "gutter": {"light": "#EA4335", "dark": "#F28B82"}}],
+      "value": {"decorations": [{"startLine": 0, "endLine": 0, "styleId": "partial"}]},
+      "expected": {"status": "rejected"}
+    },
+    {
+      "name": "line decorations of one source cannot overlap",
+      "type": "lineDecorations", "styleLegend": [{"id": "covered", "background": {"light": "#E6F4EA", "dark": "#1E3A28"}, "gutter": {"light": "#34A853", "dark": "#57BB8A"}}, {"id": "missed", "gutter": {"light": "#EA4335", "dark": "#F28B82"}}],
+      "value": {"decorations": [{"startLine": 0, "endLine": 3, "styleId": "covered"}, {"startLine": 3, "endLine": 4, "styleId": "missed"}]},
+      "expected": {"status": "rejected"}
     }
   ],
   "merges": [
@@ -208,6 +241,31 @@
       "value": { "sources": [
         { "sourceId": "same", "colorLegend": [{ "id": "x", "light": "#112233", "dark": "#445566" }], "value": { "decorations": [] } },
         { "sourceId": "same", "colorLegend": [{ "id": "x", "light": "#112233", "dark": "#445566" }], "value": { "decorations": [] } }
+      ] },
+      "expected": { "status": "rejected" }
+    }
+  ],
+  "lineMerges": [
+    {
+      "name": "the earlier source wins on a line, separately for the background and the gutter",
+      "value": { "sources": [
+        { "sourceId": "plugin-z/registration", "styleLegend": [{ "id": "z", "background": { "light": "#112233", "dark": "#445566" }, "gutter": { "light": "#111111", "dark": "#222222" } }], "value": { "decorations": [{ "startLine": 0, "endLine": 4, "styleId": "z" }] } },
+        { "sourceId": "plugin-a/registration", "styleLegend": [{ "id": "a", "background": { "light": "#AABBCC", "dark": "#DDEEFF" } }], "value": { "decorations": [{ "startLine": 2, "endLine": 2, "styleId": "a" }] } }
+      ] },
+      "expected": { "status": "accepted",
+        "backgrounds": [
+          { "startLine": 0, "endLine": 1, "light": "#112233", "dark": "#445566" },
+          { "startLine": 2, "endLine": 2, "light": "#AABBCC", "dark": "#DDEEFF" },
+          { "startLine": 3, "endLine": 4, "light": "#112233", "dark": "#445566" }
+        ],
+        "gutters": [{ "startLine": 0, "endLine": 4, "light": "#111111", "dark": "#222222" }]
+      }
+    },
+    {
+      "name": "duplicate source IDs are rejected",
+      "value": { "sources": [
+        { "sourceId": "same", "styleLegend": [{ "id": "x", "gutter": { "light": "#112233", "dark": "#445566" } }], "value": { "decorations": [] } },
+        { "sourceId": "same", "styleLegend": [{ "id": "x", "gutter": { "light": "#112233", "dark": "#445566" } }], "value": { "decorations": [] } }
       ] },
       "expected": { "status": "rejected" }
     }

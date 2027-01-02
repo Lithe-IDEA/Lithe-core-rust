@@ -43,6 +43,10 @@ pub(crate) struct RunTypeDeclaration {
     /// `${userArguments}` when the type takes them; the editor shows the
     /// program arguments field only then.
     pub(crate) arguments: Vec<BuildArgument>,
+    /// How Debug starts a configuration of the type; without it the type
+    /// only runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) debug: Option<RunTypeDebug>,
 }
 
 /// One field of a run configuration type's editor.
@@ -162,6 +166,7 @@ impl BuildSystemDeclaration {
         &mut self,
         field: &str,
         options: &BTreeSet<String>,
+        adapters: &[lithe_debug::adapters::DebugAdapterDeclaration],
     ) -> Validation<()> {
         for role in [RunTypeRole::Configuration, RunTypeRole::BeforeLaunchTask] {
             let list = format!("{field}.{}", role.key());
@@ -187,7 +192,7 @@ impl BuildSystemDeclaration {
                         },
                     ));
                 }
-                run_type.validate(&field, options, role)?;
+                run_type.validate(&field, options, role, adapters)?;
             }
         }
         Ok(())
@@ -210,16 +215,24 @@ impl RunTypeDeclaration {
         field: &str,
         options: &BTreeSet<String>,
         role: RunTypeRole,
+        adapters: &[lithe_debug::adapters::DebugAdapterDeclaration],
     ) -> Validation<()> {
-        let ids = self.validate_fields(field, role)?;
-        self.validate_templates(field, options, role, &ids)
+        self.validate_fields(field, role)?;
+        let arguments = format!("{field}.arguments");
+        self.validate_templates(&self.arguments, &arguments, options, role, false)?;
+        match (&self.debug, role) {
+            (None, _) => Ok(()),
+            (Some(debug), RunTypeRole::Configuration) => {
+                debug.validate(&format!("{field}.debug"), self, options, adapters)
+            }
+            (Some(_), RunTypeRole::BeforeLaunchTask) => Err(invalid(
+                format!("{field}.debug"),
+                "A before-launch task only runs; it declares no debug.",
+            )),
+        }
     }
 
-    pub(super) fn validate_fields(
-        &self,
-        field: &str,
-        role: RunTypeRole,
-    ) -> Validation<BTreeSet<String>> {
+    pub(super) fn validate_fields(&self, field: &str, role: RunTypeRole) -> Validation<()> {
         check_text(
             &self.display_name,
             &format!("{field}.displayName"),
@@ -260,36 +273,40 @@ impl RunTypeDeclaration {
             }
             declared.validate(&field, &self.fields[..index])?;
         }
-        Ok(ids)
+        Ok(())
     }
 
-    fn validate_templates(
+    /// Checks one command line of the type, its own or the one Debug runs;
+    /// `debug_port` admits the port the host chose for the debugger.
+    pub(super) fn validate_templates(
         &self,
-        field: &str,
+        arguments: &[BuildArgument],
+        arguments_field: &str,
         options: &BTreeSet<String>,
         role: RunTypeRole,
-        ids: &BTreeSet<String>,
+        debug_port: bool,
     ) -> Validation<()> {
-        let arguments_field = format!("{field}.arguments");
-        check_argument_count(&self.arguments, &arguments_field)?;
+        let ids: BTreeSet<String> = self.fields.iter().map(|field| field.id.clone()).collect();
+        check_argument_count(arguments, arguments_field)?;
         // A before-launch task has no program arguments field, so its
         // command line cannot name them.
         let allowed = Allowed {
             root: true,
             user_arguments: role == RunTypeRole::Configuration,
             options: Some(options),
-            fields: Some(ids),
+            fields: Some(&ids),
+            debug_port,
             ..Allowed::none()
         };
-        template::validate_arguments(&self.arguments, &allowed, &arguments_field)?;
-        let references = template::field_references(&self.arguments);
+        template::validate_arguments(arguments, &allowed, arguments_field)?;
+        let references = template::field_references(arguments);
         if let Some(twice) = references.iter().find(|(_, count)| **count > 1) {
             return Err(template_error(
                 arguments_field,
                 format!("${{field:{}}} is named more than once.", twice.0),
             ));
         }
-        if template::user_argument_references(&self.arguments) > 1 {
+        if template::user_argument_references(arguments) > 1 {
             return Err(template_error(
                 arguments_field,
                 "The arguments name ${userArguments} at most once, where the program arguments go.",
@@ -309,9 +326,9 @@ impl RunTypeDeclaration {
             });
             if !controls || !declared.arguments.is_empty() {
                 return Err(template_error(
-                    format!("{field}.fields[{index}]"),
+                    arguments_field,
                     format!(
-                        "The field is never passed; name it as ${{field:{}}} in the arguments.",
+                        "Field {index} is never passed; name it as ${{field:{}}} in the arguments.",
                         declared.id
                     ),
                 ));

@@ -285,6 +285,46 @@ export interface TextPosition {
 }
 
 /** Half-open range. */
+/** What `network.download` reports; `finished` and `failed` are final. */
+export type DownloadEvent =
+  | { state: 'progress'; receivedBytes: number; totalBytes?: number }
+  | { state: 'finished'; status: number; headers: Record<string, string[]>; path: string; bytes: number; sha256: string }
+  | { state: 'failed'; code: string; message: string; reason?: 'httpStatus' | 'checksumMismatch' | 'network'; status?: number };
+
+/** `#RRGGBB` colors of the light and the dark theme. */
+export interface ThemedColor {
+  light: string;
+  dark: string;
+}
+
+/** A `lineDecorations` style: a line background, a bar in the gutter, or both. */
+export type LineDecorationStyle = { id: string } & (
+  | { background: ThemedColor; gutter?: ThemedColor }
+  | { background?: ThemedColor; gutter: ThemedColor }
+);
+
+/** What a `lineDecorations` provider returns; lines are zero-based and inclusive. */
+export interface LineDecorations {
+  decorations: { startLine: number; endLine: number; styleId: string }[];
+}
+
+/** One registration of `editor.registerProviders`. */
+export interface EditorProviderRegistration {
+  id: string;
+  selector: { languages?: string[]; fileExtensions?: string[]; fileNames?: string[] };
+  providers: {
+    definition?: { function: string };
+    hover?: { function: string };
+    completion?: { function: string; triggerCharacters?: string[] };
+    codeLens?: { function: string };
+    foldingRange?: { function: string };
+    documentLink?: { function: string };
+    semanticTokens?: { function: string; legend: { tokenTypes: string[]; tokenModifiers: string[] } };
+    colorDecorations?: { function: string; colorLegend: ({ id: string } & ThemedColor)[] };
+    lineDecorations?: { function: string; styleLegend: LineDecorationStyle[] };
+  };
+}
+
 export interface TextRange {
   start: TextPosition;
   end: TextPosition;
@@ -600,6 +640,18 @@ export interface Host {
       params: { id: string; function: string; selector: { fileExtensions?: string[]; fileNames?: string[] } },
       options?: HostRequestOptions,
     ): Promise<Subscription>;
+    /**
+     * Permission `editor.providers`. Language features and decorations
+     * answered by this backend's functions; disposing the subscription
+     * removes them, and registering again makes the host ask for an unchanged
+     * document anew. `services.editor.options.providerTypes` of
+     * `getCapabilities` lists the types the host draws.
+     */
+    registerProviders(
+      context: ContextReference,
+      params: EditorProviderRegistration,
+      options?: HostRequestOptions,
+    ): Promise<Subscription>;
   };
   /** Permission `views.refresh`. */
   readonly views: {
@@ -632,8 +684,28 @@ export interface Host {
     readText: Scoped<JsonObject,{text:string}>;
     writeText: Scoped<{text:string},null>;
   };
+  readonly themes: {
+    /**
+     * Permission `themes.register`. Makes themes selectable as
+     * `plugin:<plugin ID>:<theme ID>` until the subscription is disposed or the
+     * workspace closes. One with the ID of a theme in the manifest stands in for it.
+     */
+    register(context: ContextReference, params: { themes: ThemeDefinition[] }, options?: HostRequestOptions): Promise<Subscription>;
+  };
   readonly network: {
     request: Scoped<{url:string;method?:'GET'|'POST'|'PUT'|'PATCH'|'DELETE'|'HEAD'|'OPTIONS';headers?:Record<string,string>;body?:string;timeoutMilliseconds?:number;maximumResponseBytes?:number},{status:number;headers:Record<string,string[]>;body:string;encoding:'utf8'|'base64'}>;
+    /**
+     * Permission `network.request`. Writes the answer to a GET request to
+     * `path` below the context's `stateDirectory` and resolves once the
+     * download started. Events are `progress`, then one `finished` or
+     * `failed`; disposing the subscription cancels the download.
+     */
+    download(
+      context: ContextReference,
+      params: { url: string; path: string; headers?: Record<string, string>; timeoutMilliseconds?: number; maximumBytes?: number; sha256?: string },
+      onEvent?: (event: DownloadEvent, metadata: SubscriptionEventInfo) => void,
+      options?: HostRequestOptions,
+    ): Promise<Subscription>;
   };
   /** Permission `preview.open`. */
   readonly preview: {
@@ -1667,9 +1739,11 @@ export interface TerminalProvider {
 export function terminalProvider(id: string, title: string, nativeView: TerminalProvider['nativeView'], variants: TerminalVariant[]): TerminalProvider;
 export function terminalProviderEvent(provider: TerminalProvider): string;
 
-export interface ThemeContributions { themes?: ThemeDefinition[]; colors?: ThemeColor[] }
+/** Text in LSP snippet syntax, offered by editor completion without a running backend. */
+export interface Snippet { prefix: string; body: string; description?: string; languages: string[] }
+export interface ThemeContributions { themes?: ThemeDefinition[]; colors?: ThemeColor[]; snippets?: Snippet[] }
 export function themeDefinition(id: string, name: string, type: 'light' | 'dark', styles?: ThemeStyles): ThemeDefinition;
-export function themeContributions(themes?: ThemeDefinition[], colors?: ThemeColor[]): ThemeContributions;
+export function themeContributions(themes?: ThemeDefinition[], colors?: ThemeColor[], snippets?: Snippet[]): ThemeContributions;
 
 /** An API-29 picker suggestion for an application. */
 export interface ApplicationTarget {

@@ -76,6 +76,7 @@ pub(crate) mod methods {
     pub const DOCUMENTS_SAVE_AS: &str = "lithe/host/documents/saveAs";
     pub const DOCUMENTS_CLOSE: &str = "lithe/host/documents/close";
     pub const EDITOR_REGISTER_ACTIONS: &str = "lithe/host/editor/registerActions";
+    pub const EDITOR_REGISTER_PROVIDERS: &str = "lithe/host/editor/registerProviders";
     pub const EDITOR_GET_ACTIVE: &str = "lithe/host/editor/getActive";
     pub const EDITOR_GET_SELECTIONS: &str = "lithe/host/editor/getSelections";
     pub const EDITOR_APPLY_EDITS: &str = "lithe/host/editor/applyEdits";
@@ -133,6 +134,9 @@ pub(crate) mod methods {
     pub const WORKSPACE_REGISTER_SEARCH_PROVIDER: &str =
         "lithe/host/workspace/registerSearchProvider";
     pub const NETWORK_REQUEST: &str = "lithe/host/network/request";
+    pub const NETWORK_DOWNLOAD: &str = "lithe/host/network/download";
+    /// Offers themes made at run time.
+    pub const THEMES_REGISTER: &str = "lithe/host/themes/register";
     pub const PREVIEW_OPEN_HTML: &str = "lithe/host/preview/openHTML";
     pub const BROWSER_OPEN_EXTERNAL: &str = "lithe/host/browser/openExternal";
     pub const WINDOW_SHOW_INFORMATION: &str = "lithe/host/window/showInformation";

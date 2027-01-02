@@ -194,6 +194,7 @@ pub const HOST_PERMISSIONS: &[&str] = &[
     "editor.edit",
     "editor.actions",
     "editor.providers",
+    "themes.register",
     "editor.open",
     "preview.open",
     "browser.open",

@@ -505,6 +505,8 @@ export function createHost(channel, callSignal, parentOperationId) {
       insertText: scoped(HOST_METHODS.editorInsertText),
       open: scoped(HOST_METHODS.editorOpen),
       reveal: scoped(HOST_METHODS.editorReveal),
+      registerProviders: async (context, params, options) =>
+        subscribe(HOST_METHODS.editorRegisterProviders, { ...params, context: contextReference(context) }, undefined, options),
       registerActions: async (context, params, options) =>
         subscribe(HOST_METHODS.editorRegisterActions, { ...params, context: contextReference(context) }, undefined, options),
     }),
@@ -544,6 +546,12 @@ export function createHost(channel, callSignal, parentOperationId) {
     }),
     network: Object.freeze({
       request: scoped(HOST_METHODS.networkRequest),
+      download: async (context, params, onEvent, options) =>
+        subscribe(HOST_METHODS.networkDownload, { ...params, context: contextReference(context) }, onEvent, options),
+    }),
+    themes: Object.freeze({
+      register: async (context, params, options) =>
+        subscribe(HOST_METHODS.themesRegister, { ...params, context: contextReference(context) }, undefined, options),
     }),
     preview: Object.freeze({
       openMarkdown: scoped(HOST_METHODS.previewOpenMarkdown),

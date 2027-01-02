@@ -161,6 +161,10 @@ pub struct DeclaredRunType {
     pub icon: Option<Value>,
     /// Validated live planner, never written to a run configuration.
     pub launcher: Option<Value>,
+    /// How Debug starts it: `{adapter}` of the plugin that launches the
+    /// program, or the `{configurationType}` that attaches to it. Never
+    /// written to a run configuration.
+    pub debug: Option<Value>,
     /// How a started configuration behaves; never `service` or `group`, and
     /// always `task` for a before-launch task.
     pub execution: Execution,
@@ -311,11 +315,13 @@ impl DeclaredField {
 impl DeclaredRunType {
     /// Whether this declared run type supports launching a debug session.
     pub(super) fn supports_debug(&self) -> bool {
-        self.launcher
-            .as_ref()
-            .and_then(|launcher| launcher.get("debugConfigurationType"))
-            .and_then(Value::as_str)
-            .is_some_and(|value| !value.is_empty())
+        self.debug.is_some()
+            || self
+                .launcher
+                .as_ref()
+                .and_then(|launcher| launcher.get("debugConfigurationType"))
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty())
     }
 
     pub(super) fn field(&self, id: &str) -> Option<&DeclaredField> {
@@ -769,6 +775,9 @@ impl DeclaredRunType {
         if let Some(launcher) = &self.launcher {
             item["launcher"] = launcher.clone();
         }
+        if let Some(debug) = &self.debug {
+            item["debug"] = debug.clone();
+        }
         item
     }
 }
@@ -832,6 +841,17 @@ pub struct DeclaredLaunch {
     pub working_directory: String,
     /// Environment variables added to the plugin's.
     pub environment: BTreeMap<String, String>,
+}
+
+impl DeclaredLaunch {
+    /// The working directory as an absolute path, for a program that does not
+    /// start in it, such as a debug adapter told where the debuggee runs.
+    pub fn absolute_working_directory(&self) -> String {
+        if self.working_directory == "." {
+            return self.root.to_string_lossy().into_owned();
+        }
+        process::native_project_path(&self.root, &self.working_directory, Platform::HOST)
+    }
 }
 
 /// Reads the saved `build.run-type` entry `configuration_id` of the workspace
@@ -926,6 +946,7 @@ mod tests {
             description: None,
             icon: None,
             launcher: None,
+            debug: None,
             execution: Execution::Task,
             takes_arguments: true,
             fields: vec![

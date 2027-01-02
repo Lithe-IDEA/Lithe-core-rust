@@ -33,6 +33,7 @@ mod project_options;
 mod run_entrypoints;
 mod run_preparation;
 mod run_start;
+mod run_type_debug;
 mod run_types;
 mod select;
 mod stored_options;
@@ -77,6 +78,9 @@ pub trait BuildManifest: PluginManifest {
 
     /// The tool definition IDs the plugin requires.
     fn required_tools(&self) -> &[String];
+
+    /// The debug adapters the plugin declares.
+    fn debug_adapters(&self) -> &[lithe_debug::adapters::DebugAdapterDeclaration];
 
     /// The executable path a declared executable setting selects, from the
     /// stored setting values. Strict: an invalid stored value is rejected

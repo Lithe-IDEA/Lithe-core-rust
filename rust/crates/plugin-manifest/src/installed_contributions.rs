@@ -188,8 +188,13 @@ impl Catalog {
         let mut summary = json!({ "pluginIndex": index, "pluginID": plugin_id });
         if let Some(manifest) = manifest {
             describe_runtime(&mut plugin, manifest);
-            if let Some(themes) = &manifest.contributes {
-                plugin["contributes"] = json!(themes);
+            if let Some(contributes) = &manifest.contributes {
+                if let Some(appearance) = contributes.appearance() {
+                    plugin["contributes"] = appearance;
+                }
+                if !contributes.snippets.is_empty() {
+                    plugin["snippets"] = json!(contributes.snippets);
+                }
             }
             put(&mut plugin, "languages", languages(manifest));
             put(&mut plugin, "searchLanguages", search_languages(manifest));
@@ -978,5 +983,18 @@ mod tests {
             );
             assert!(rejected["plugins"][0].get("contributes").is_none());
         }
+    }
+
+    #[test]
+    fn declared_snippets_reach_the_catalog_without_an_empty_theme_section() {
+        let manifest: Value = serde_json::from_str(include_str!(
+            "../../../../shared/plugins/contract/v1/fixtures/manifest/snippets.plugin.json"
+        ))
+        .unwrap();
+        let result = project(manifest.clone());
+        assert_eq!(result["rejected"], json!([]), "{result}");
+        let plugin = &result["plugins"][0];
+        assert_eq!(plugin["snippets"], manifest["contributes"]["snippets"]);
+        assert!(plugin.get("contributes").is_none());
     }
 }

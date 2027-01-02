@@ -102,6 +102,50 @@ fn snippet_plain_text_removes_tab_stops_and_keeps_defaults() {
 }
 
 #[test]
+fn snippet_stops_follow_their_numbers_and_end_at_the_final_one() {
+    let places = |value: &str| {
+        let snippet = plain_snippet(PlainSnippetRequest {
+            value: value.to_owned(),
+        });
+        let stops: Vec<String> = snippet
+            .stops
+            .iter()
+            .map(|stop| format!("{}:{}", stop.start, &snippet.text[stop.start..stop.end]))
+            .collect();
+        (snippet.text, stops)
+    };
+    let expect = |value: &str, text: &str, stops: &[&str]| {
+        let expected: Vec<String> = stops.iter().map(ToString::to_string).collect();
+        assert_eq!(places(value), (text.to_owned(), expected), "{value}");
+    };
+    expect("plain", "plain", &[]);
+    expect("f(${2:b}, ${1:é})$0;", "f(b, é);", &["5:é", "2:b", "8:"]);
+    expect("$1 = 1", " = 1", &["0:", "4:"]);
+    // A nested stop lies inside the default text of its placeholder.
+    expect("${1:a(${2:b})}", "a(b)", &["0:a(b)", "2:b", "4:"]);
+    // A repeated number shows the same text and is visited once.
+    expect("for ${1:i} in $1", "for i in i", &["4:i", "10:"]);
+    expect("${1|one,two|}!", "one!", &["0:one", "4:"]);
+    // Escapes, variables and what only resembles syntax stay text.
+    expect(r"\$5 \} $", r"$5 } $", &[]);
+    expect("$name ${name} ${1/x/y/}", "$name ${name} ${1/x/y/}", &[]);
+    expect("${1:open", "open", &["0:open", "4:"]);
+}
+
+#[test]
+fn snippets_neither_recurse_nor_repeat_without_bound() {
+    // What nests too deep stays text.
+    let nested = snippet_plain_text(&"${1:".repeat(100_000));
+    assert!(nested.len() > 100_000);
+    let repeated = snippet_plain_text(&format!(
+        "${{1:{}}}{}",
+        "x".repeat(100_000),
+        "$1".repeat(10_000)
+    ));
+    assert!(repeated.len() <= 1024 * 1024);
+}
+
+#[test]
 fn builtin_completion_returns_current_file_identifiers_for_prefix() {
     let response = builtin_completions(BuiltinRequest {
         file_path: "/tmp/main.swift".to_string(),

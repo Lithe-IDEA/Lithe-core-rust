@@ -141,6 +141,7 @@ pub fn build_run_configuration_plan_command<M: BuildManifest>(
             let build_system = find_build_system(&manifest, &payload.build_system_id)?;
             run_types::run_configuration_plan(
                 manifest.id(),
+                manifest.debug_adapters(),
                 build_system,
                 &launch,
                 request,

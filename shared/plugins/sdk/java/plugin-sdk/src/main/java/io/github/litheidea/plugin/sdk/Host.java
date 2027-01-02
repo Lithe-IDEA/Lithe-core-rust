@@ -1006,6 +1006,24 @@ public final class Host {
             }
             return channel.subscribe(Protocol.HOST_EDITOR_REGISTER_ACTIONS, message, null, scope);
         }
+
+        /**
+         * Registers language features and decorations ({@code id, selector,
+         * providers}) answered by this backend's functions; disposing the
+         * subscription removes them. Register again to have the host ask for
+         * an unchanged document anew. {@code services.editor.options.providerTypes}
+         * of {@link #getCapabilities} lists the types the host draws.
+         * Permission editor.providers.
+         */
+        public CompletableFuture<Subscription> registerProviders(Map<String, ?> context, Map<String, ?> params) {
+            Map<String, Object> message;
+            try {
+                message = withContext(context, params);
+            } catch (PluginSdkError error) {
+                return failed(error);
+            }
+            return channel.subscribe(Protocol.HOST_EDITOR_REGISTER_PROVIDERS, message, null, scope);
+        }
     }
 
     /** Markdown and HTML previews. */
@@ -1839,10 +1857,56 @@ public final class Host {
         }
     }
 
+    /** Themes made while the backend runs. */
+    public Themes themes() {
+        return new Themes();
+    }
+
+    public final class Themes {
+        /**
+         * Makes themes selectable as {@code plugin:<plugin ID>:<theme ID>}
+         * until the subscription is disposed or the workspace closes. One with
+         * the ID of a theme in the manifest stands in for it. Permission
+         * themes.register.
+         */
+        public CompletableFuture<Subscription> register(Map<String, ?> context, List<ThemeContributions.Theme> themes) {
+            List<Map<String, Object>> documents = new ArrayList<>();
+            for (ThemeContributions.Theme theme : themes) {
+                documents.add(theme.toMap());
+            }
+            Map<String, Object> message;
+            try {
+                message = withContext(context, Collections.singletonMap("themes", documents));
+            } catch (PluginSdkError error) {
+                return failed(error);
+            }
+            return channel.subscribe(Protocol.HOST_THEMES_REGISTER, message, null, scope);
+        }
+    }
+
     /** Native network services. */
     public Network network() {return new Network();}
     public final class Network {
         /** Send a bounded HTTP request with host proxy policy. Permission network.request. */
         public CompletableFuture<Map<String,Object>> request(Map<String,?> context,Map<String,?> params) {return scoped(Protocol.HOST_NETWORK_REQUEST,context,params);}
+
+        /**
+         * Writes the answer to a GET request to a file below the context's
+         * state directory: {@code url, path, headers?, timeoutMilliseconds?,
+         * maximumBytes?, sha256?}. Completes once the download started. Its
+         * events have the {@code state} {@code progress}, then one
+         * {@code finished} or {@code failed}; disposing the subscription
+         * cancels the download. Permission network.request.
+         */
+        public CompletableFuture<Subscription> download(
+                Map<String, ?> context, Map<String, ?> params, Listener listener) {
+            Map<String, Object> message;
+            try {
+                message = withContext(context, params);
+            } catch (PluginSdkError error) {
+                return failed(error);
+            }
+            return channel.subscribe(Protocol.HOST_NETWORK_DOWNLOAD, message, listener, scope);
+        }
     }
 }

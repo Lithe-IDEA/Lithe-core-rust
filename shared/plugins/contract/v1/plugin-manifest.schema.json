@@ -163,6 +163,7 @@
           "editor.edit",
           "editor.actions",
           "editor.providers",
+          "themes.register",
           "editor.open",
           "preview.open",
           "toolchains.provide",
@@ -201,7 +202,8 @@
       "type": "object", "additionalProperties": false,
       "anyOf": [
         {"required":["themes"], "properties":{"themes":{"minItems":1}}},
-        {"required":["colors"], "properties":{"colors":{"minItems":1}}}
+        {"required":["colors"], "properties":{"colors":{"minItems":1}}},
+        {"required":["snippets"], "properties":{"snippets":{"minItems":1}}}
       ],
       "properties": {
         "themes": {
@@ -217,6 +219,17 @@
               "textMateRules":{"type":"array","maxItems":512,"items":{"type":"object","required":["scope","settings"]}},
               "semanticTokenColors":{"type":"object","maxProperties":512},
               "$schema":{"type":"string"}
+            }
+          }
+        },
+        "snippets": {
+          "type": "array", "maxItems": 512, "items": {
+            "type": "object", "additionalProperties": false, "required": ["prefix", "body", "languages"],
+            "properties": {
+              "prefix": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\s\\p{Cc}]+$"},
+              "body": {"type": "string", "minLength": 1, "maxLength": 16384},
+              "description": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\p{Cc}]+$"},
+              "languages": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\p{Cc}]+$"}}
             }
           }
         },
@@ -4137,8 +4150,37 @@
         "arguments": {
           "description": "The command line after the global arguments: build argument templates that may also use ${field:<id>} for a field's arguments and ${userArguments} for the program arguments, which the editor shows only when it appears.",
           "$ref": "#/$defs/buildArgumentList"
-        }
+        },
+        "debug": { "$ref": "#/$defs/runConfigurationDebug" }
       }
+    },
+    "runConfigurationDebug": {
+      "description": "How Debug starts a configuration of this type; without it the type only runs. Either a debug adapter of this plugin launches the program, or the build tool runs `arguments` and the host attaches a registered adapter to the program's port. Rules JSON Schema cannot express are in README.md: the adapter is declared by this plugin and serves launch, template variables are known and stand where they may, and `arguments` passes ${debugPort}.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["adapter", "configuration"],
+          "properties": {
+            "adapter": { "description": "ID of a debugAdapters entry of this plugin that serves launch.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 64 },
+            "configuration": {
+              "description": "DAP launch arguments of the adapter, at most 16 KiB and 8 levels deep. Strings may use ${workingDirectory} and ${field:<id>}; a whole list item may be ${userArguments}, ${optionArguments}, ${optionArguments:<id>} or ${field:<id>} and becomes that value's arguments. Keys the host owns (noDebug, and names that start with two underscores) are refused.",
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "not": { "anyOf": [{ "const": "noDebug" }, { "pattern": "^__" }] } }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["configurationType", "arguments"],
+          "properties": {
+            "configurationType": { "description": "Public debug configuration type of a registered adapter that attaches over a connection.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 64 },
+            "arguments": { "description": "The command line that replaces the type's arguments while debugging, with the same variables and the required ${debugPort}, the local port the host chose.", "$ref": "#/$defs/buildArgumentList" }
+          }
+        }
+      ]
     },
     "beforeLaunchTask": {
       "type": "object",

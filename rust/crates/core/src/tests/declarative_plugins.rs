@@ -152,6 +152,10 @@ fn fixture(name: &str) -> Value {
         "agents.plugin.json" => AGENTS_FIXTURE,
         "terminal-agent.plugin.json" => TERMINAL_AGENT_FIXTURE,
         "tool-downloads.plugin.json" => TOOL_DOWNLOADS_FIXTURE,
+        "run-type-debug.plugin.json" => {
+            contract_file!("fixtures/run-configuration-types/run-type-debug.plugin.json")
+        }
+        "snippets.plugin.json" => contract_file!("fixtures/manifest/snippets.plugin.json"),
         other => panic!("unknown fixture {other}"),
     };
     serde_json::from_str(source).expect("fixture manifest is JSON")

@@ -555,6 +555,54 @@ class HostTest {
     }
 
     @Test
+    void aDownloadReportsItsFile() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        List<Host.Event> events = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch received = new CountDownLatch(1);
+        CompletableFuture<Host.Subscription> starting = backend.host().network().download(
+                CONTEXT, map("url", "https://example.test/a.zip", "path", "downloads/a.zip"), event -> {
+                    events.add(event);
+                    received.countDown();
+                });
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_NETWORK_DOWNLOAD);
+        assertEquals(map("url", "https://example.test/a.zip", "path", "downloads/a.zip", "context", CONTEXT),
+                request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("subscriptionID", "s1")));
+        value(starting);
+        Map<String, Object> finished = map("state", "finished", "path", "/state/downloads/a.zip", "bytes", 3L);
+        host.notify(Protocol.HOST_SUBSCRIPTION_NOTIFY, map("subscriptionID", "s1", "sequence", 1L, "event", finished));
+        Fixtures.await(received, "the finished download");
+        assertEquals(finished, events.get(0).event());
+    }
+
+    @Test
+    void themesAreRegisteredForAContext() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        CompletableFuture<Host.Subscription> registering = backend.host().themes().register(
+                CONTEXT, Collections.singletonList(new ThemeContributions.Theme("dusk", "Dusk", "dark")));
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_THEMES_REGISTER);
+        Object theme = Collections.singletonList(map("version", 1L, "id", "dusk", "name", "Dusk", "type", "dark"));
+        assertEquals(map("themes", theme, "context", CONTEXT), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("subscriptionID", "s1")));
+        value(registering);
+    }
+
+    @Test
+    void editorProvidersAreRegisteredForAContext() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        Map<String, Object> providers = map("hover", map("function", "sample.hover"));
+        CompletableFuture<Host.Subscription> registering =
+                backend.host().editor().registerProviders(CONTEXT, map("id", "coverage", "providers", providers));
+        Map<String, Object> request = nextRequest(host, Protocol.HOST_EDITOR_REGISTER_PROVIDERS);
+        assertEquals(map("id", "coverage", "providers", providers, "context", CONTEXT), request.get("params"));
+        host.send(map("id", request.get("id"), "result", map("subscriptionID", "s1")));
+        value(registering);
+    }
+
+    @Test
     void subscriptionEventsReachTheirListenerInOrderAlsoWhenSentBeforeTheAnswer() {
         Backend backend = Backend.create(null, null);
         TestHost host = session(backend);

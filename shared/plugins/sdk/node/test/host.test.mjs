@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { createBackend, HOST_ERRORS, HostError, HostPath, LIMITS, PluginSdkError } from '../src/index.mjs';
+import { createBackend, HOST_ERRORS, HostError, HostPath, LIMITS, PluginSdkError, themeDefinition } from '../src/index.mjs';
 import { gate, TestHost, withTimeout } from './harness.mjs';
 
 const fixture = JSON.parse(
@@ -509,6 +509,45 @@ test('watching a document delivers its changes', async () => {
   host.notify('lithe/host/subscriptions/notify', { subscriptionID: 's1', sequence: 1, event: change });
   await withTimeout(received.opened, 'a change');
   assert.deepEqual(events, [change]);
+});
+
+test('a download reports its file', async () => {
+  const { backend, host } = await session();
+  const events = [];
+  const received = gate();
+  const params = { url: 'https://example.test/a.zip', path: 'downloads/a.zip' };
+  const starting = backend.host.network.download(CONTEXT, params, (event) => {
+    events.push(event);
+    received.open();
+  });
+  const request = await nextRequest(host, 'lithe/host/network/download');
+  assert.deepEqual(request.params, { ...params, context: CONTEXT });
+  host.send({ id: request.id, result: { subscriptionID: 's1' } });
+  await starting;
+  const finished = { state: 'finished', path: '/state/downloads/a.zip', bytes: 3 };
+  host.notify('lithe/host/subscriptions/notify', { subscriptionID: 's1', sequence: 1, event: finished });
+  await withTimeout(received.opened, 'the finished download');
+  assert.deepEqual(events, [finished]);
+});
+
+test('themes are registered for a context', async () => {
+  const { backend, host } = await session();
+  const params = { themes: [themeDefinition('dusk', 'Dusk', 'dark')] };
+  const registering = backend.host.themes.register(CONTEXT, params);
+  const request = await nextRequest(host, 'lithe/host/themes/register');
+  assert.deepEqual(request.params, { ...params, context: CONTEXT });
+  host.send({ id: request.id, result: { subscriptionID: 's1' } });
+  assert.equal((await registering).subscriptionID, 's1');
+});
+
+test('editor providers are registered for a context', async () => {
+  const { backend, host } = await session();
+  const params = { id: 'coverage', selector: { languages: ['sample'] }, providers: { hover: { function: 'sample.hover' } } };
+  const registering = backend.host.editor.registerProviders(CONTEXT, params);
+  const request = await nextRequest(host, 'lithe/host/editor/registerProviders');
+  assert.deepEqual(request.params, { ...params, context: CONTEXT });
+  host.send({ id: request.id, result: { subscriptionID: 's1' } });
+  assert.equal((await registering).subscriptionID, 's1');
 });
 
 test('run.ensureConfiguration sends a scoped request and returns configurationID and created', async () => {

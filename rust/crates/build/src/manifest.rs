@@ -21,7 +21,7 @@ use lithe_plugin_model::{
 };
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod backend_run_types;
@@ -36,6 +36,7 @@ mod presentation;
 mod provider;
 mod run;
 mod run_editor;
+mod run_type_debug;
 mod run_types;
 mod tasks;
 mod testing;
@@ -52,6 +53,7 @@ pub(crate) use options::*;
 pub use provider::*;
 pub(crate) use run::*;
 pub(crate) use run_editor::*;
+pub(crate) use run_type_debug::*;
 pub(crate) use run_types::*;
 pub(crate) use tasks::*;
 pub(crate) use testing::*;
@@ -244,7 +246,7 @@ impl BuildSystemDeclaration {
         self.validate_invocation(field, &option_ids, context)?;
         let model_templates = self.validate_tasks(field, &option_ids)?;
         self.validate_model(field, &option_ids)?;
-        self.validate_run_types(field, &option_ids)?;
+        self.validate_run_types(field, &option_ids, context.debug_adapters)?;
         self.validate_run(field, &option_ids, &model_templates)?;
         self.validate_test(field, &option_ids)?;
         self.validate_diagnostics(field)?;

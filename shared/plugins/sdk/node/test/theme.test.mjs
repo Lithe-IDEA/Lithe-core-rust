@@ -18,3 +18,14 @@ test('author a theme-only manifest with a scoped color', () => {
     { id: 'badge', description: 'Status badge background', light: '#234', dark: '#ABC' },
   ]), contributes);
 });
+
+test('author a snippet manifest', () => {
+  const url = new URL('../../../contract/v1/fixtures/manifest/snippets.plugin.json', import.meta.url);
+  const { contributes } = JSON.parse(readFileSync(url, 'utf8'));
+  assert.deepEqual(themeContributions([], [], [{
+    prefix: 'forr',
+    body: 'for ${1:item} in ${2:items} {\n\t$0\n}',
+    description: 'Loop over a list',
+    languages: ['sample'],
+  }]), contributes);
+});

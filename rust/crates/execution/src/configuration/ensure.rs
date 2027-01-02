@@ -449,6 +449,7 @@ mod tests {
             description: None,
             icon: None,
             launcher: Some(json!({ "tool": "demo", "function": "demo.launch" })),
+            debug: None,
             execution: Execution::Application,
             takes_arguments: true,
             fields: vec![

@@ -151,6 +151,10 @@ pub(crate) enum Variable {
     PluginDir,
     WorkspaceStateDir,
     OutputFile,
+    /// Loopback port the host chose for the debuggee to listen on.
+    DebugPort,
+    /// Absolute working directory of the run.
+    WorkingDirectory,
 }
 
 const PROJECT_PROPERTY: &str = "project.property:";
@@ -183,6 +187,8 @@ impl Variable {
             "pluginDir" => Self::PluginDir,
             "workspaceStateDir" => Self::WorkspaceStateDir,
             "outputFile" => Self::OutputFile,
+            "debugPort" => Self::DebugPort,
+            "workingDirectory" => Self::WorkingDirectory,
             _ => {
                 if let Some(key) = property(PROJECT_PROPERTY) {
                     Self::ProjectProperty(key)
@@ -250,6 +256,8 @@ pub(crate) struct Allowed<'a> {
     /// Field IDs of the run configuration type whose arguments these are, or
     /// `None` outside a run configuration type.
     pub(crate) fields: Option<&'a BTreeSet<String>>,
+    /// Only the command line Debug runs takes the debugger's port.
+    pub(crate) debug_port: bool,
 }
 
 impl Allowed<'_> {
@@ -267,6 +275,7 @@ impl Allowed<'_> {
             conditions: false,
             options: None,
             fields: None,
+            debug_port: false,
         }
     }
 }
@@ -404,6 +413,10 @@ fn validate_element(
             {
                 return Err(unavailable())
             }
+            Variable::DebugPort if !allowed.debug_port => return Err(unavailable()),
+            // Only the launch arguments of a debug adapter take it, and they
+            // are not an argv list (`RunTypeDebug`).
+            Variable::WorkingDirectory => return Err(unavailable()),
             Variable::Field(id) => {
                 let Some(fields) = allowed.fields else {
                     return Err(unavailable());
@@ -566,6 +579,7 @@ pub(crate) struct Values<'a> {
     pub(crate) plugin_dir: Option<&'a str>,
     pub(crate) workspace_state_dir: Option<&'a str>,
     pub(crate) output_file: Option<&'a str>,
+    pub(crate) debug_port: Option<u16>,
 }
 
 /// Expands a validated argv template list. Conditions that do not hold drop
@@ -708,6 +722,11 @@ fn substitute(variable: &Variable, values: &Values<'_>) -> Validation<String> {
             .output_file
             .ok_or_else(|| missing("outputFile"))?
             .to_string(),
+        Variable::DebugPort => values
+            .debug_port
+            .ok_or_else(|| missing("a debug port"))?
+            .to_string(),
+        Variable::WorkingDirectory => return Err(missing("a working directory")),
         // Whole-argument variables never reach here: validation rejects them
         // inside a longer element and `expand` handles them alone.
         Variable::OptionArguments(_) | Variable::UserArguments | Variable::Field(_) => {

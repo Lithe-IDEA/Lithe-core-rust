@@ -86,6 +86,7 @@ public final class Protocol {
     public static final String HOST_DOCUMENTS_SAVE_AS = "lithe/host/documents/saveAs";
     public static final String HOST_DOCUMENTS_CLOSE = "lithe/host/documents/close";
     public static final String HOST_EDITOR_REGISTER_ACTIONS = "lithe/host/editor/registerActions";
+    public static final String HOST_EDITOR_REGISTER_PROVIDERS = "lithe/host/editor/registerProviders";
     public static final String HOST_EDITOR_GET_ACTIVE = "lithe/host/editor/getActive";
     public static final String HOST_EDITOR_GET_SELECTIONS = "lithe/host/editor/getSelections";
     public static final String HOST_EDITOR_APPLY_EDITS = "lithe/host/editor/applyEdits";
@@ -142,6 +143,8 @@ public final class Protocol {
     public static final String HOST_WORKSPACE_SET_DIRECTORY_MARKS = "lithe/host/workspace/setDirectoryMarks";
     public static final String HOST_WORKSPACE_REGISTER_SEARCH_PROVIDER = "lithe/host/workspace/registerSearchProvider";
     public static final String HOST_NETWORK_REQUEST = "lithe/host/network/request";
+    public static final String HOST_NETWORK_DOWNLOAD = "lithe/host/network/download";
+    public static final String HOST_THEMES_REGISTER = "lithe/host/themes/register";
     public static final String HOST_PREVIEW_OPEN_HTML = "lithe/host/preview/openHTML";
     public static final String HOST_BROWSER_OPEN_EXTERNAL = "lithe/host/browser/openExternal";
     public static final String HOST_WINDOW_SHOW_INFORMATION = "lithe/host/window/showInformation";

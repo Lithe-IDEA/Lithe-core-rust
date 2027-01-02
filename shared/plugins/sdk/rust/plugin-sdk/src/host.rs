@@ -550,6 +550,11 @@ impl Host {
         Network { host: self.clone() }
     }
 
+    /// Themes made while the backend runs.
+    pub fn themes(&self) -> Themes {
+        Themes { host: self.clone() }
+    }
+
     pub fn preview(&self) -> Preview {
         Preview { host: self.clone() }
     }
@@ -1763,6 +1768,23 @@ impl Editor {
             with_context(context, params)?,
         )
     }
+
+    /// Registers language features and decorations (`id, selector,
+    /// providers`) answered by this backend's functions; disposing the
+    /// subscription removes them. Register again to have the host ask for an
+    /// unchanged document anew. `services.editor.options.providerTypes` of
+    /// the capabilities lists the types the host draws. Permission
+    /// `editor.providers`.
+    pub fn register_providers(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Subscription, SdkError> {
+        self.host.subscribe(
+            methods::EDITOR_REGISTER_PROVIDERS,
+            with_context(context, params)?,
+        )
+    }
 }
 
 /// Markdown and HTML previews.
@@ -2351,6 +2373,40 @@ impl Network {
     /// Send a bounded HTTP request with host proxy policy. Permission `network.request`.
     pub fn request(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::NETWORK_REQUEST, context, params)
+    }
+
+    /// Writes the answer to a GET request to a file below the context's state
+    /// directory: `url, path, headers?, timeoutMilliseconds?, maximumBytes?,
+    /// sha256?`. Returns once the download started. Its events have the
+    /// `state` `progress`, then one `finished` or `failed`; disposing the
+    /// subscription cancels the download. Permission `network.request`.
+    pub fn download(
+        &self,
+        context: &WorkspaceContext,
+        params: Value,
+    ) -> Result<Subscription, SdkError> {
+        self.host
+            .subscribe(methods::NETWORK_DOWNLOAD, with_context(context, params)?)
+    }
+}
+
+/// Themes made while the backend runs.
+pub struct Themes {
+    host: Host,
+}
+impl Themes {
+    /// Makes `themes` selectable as `plugin:<plugin ID>:<theme ID>` until the
+    /// subscription is disposed or the workspace closes. One with the ID of a
+    /// theme in the manifest stands in for it. Permission `themes.register`.
+    pub fn register(
+        &self,
+        context: &WorkspaceContext,
+        themes: &[crate::theme::Theme],
+    ) -> Result<Subscription, SdkError> {
+        self.host.subscribe(
+            methods::THEMES_REGISTER,
+            with_context(context, json!({ "themes": themes }))?,
+        )
     }
 }
 
