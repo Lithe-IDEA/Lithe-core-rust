@@ -11166,6 +11166,8 @@ never writes the file:
 - Saving, saving automatically, undo, redo and the question before closing an
   unsaved file work as for any other file. The keys for them go to the host, not
   to the editor's body. `documents/save` is there for an editor with a save button.
+- Finding is the editor's. The host tells a `processView` of the user's find and
+  replace commands with the [`find` message](#process-views).
 
 **Opening.** The body learns its document when it opens:
 
@@ -11515,6 +11517,7 @@ host sends:
 | --- | --- | --- |
 | `theme` | `theme`, `editorFont` | Right after the opening, and again when one of them changed |
 | `visibility` | `visible` | When the window goes out of sight or comes back, such as behind another tab. A window starts out visible |
+| `find` | `replace` | When the user asks to find in the file a [custom editor](#custom-editors) shows, by key, menu or command |
 
 - `theme` is what the host draws with: `{name, dark, colors, origins, tokens,
   semantic}`, as a slot of [`theme.resolve`](../../../../rust/contracts/themes.md)
@@ -11523,6 +11526,11 @@ host sends:
   `ui.text` and `syntax.keyword`, as `#RRGGBB` or `#RRGGBBAA`.
 - `editorFont` is the font of the code editor, `{family?, size}` with `size` in
   points. Without `family` it is the system's fixed-pitch font.
+- `replace` is `true` when the user asked to find and replace, and left out
+  otherwise. The editor shows a find bar of its own, as the host's works on the
+  text editor only. Asked again, it puts the focus back into the bar. An editor
+  of a read-only file ignores `replace`. There is no answer, and an editor
+  without a find bar ignores the message.
 - A window that got no `theme`, from an older host, follows the light or dark
   look the connection tells.
 
