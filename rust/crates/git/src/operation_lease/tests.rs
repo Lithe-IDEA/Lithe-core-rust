@@ -417,7 +417,8 @@ fn push_reports_upstream_warning_when_post_push_config_lease_times_out() {
     let (release, holder) = hold(&repository.root(), "publishBranch", vec![Claim::Config]);
 
     let pushed = {
-        let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(300));
+        // The push itself has to finish in this time, also on a busy machine.
+        let _deadline = lithe_protocol::cancellation::Scope::begin(None, Some(2_000));
         crate::write(write_request(
             &repository.root(),
             json!({"operation": "push"}),

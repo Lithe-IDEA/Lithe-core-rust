@@ -123,23 +123,10 @@ pub enum GraphLabelKind {
     Tag,
 }
 
-impl GraphLabelKind {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Head => "head",
-            Self::Branch => "branch",
-            Self::Remote => "remote",
-            Self::Tag => "tag",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 /// One renderer-independent label attached to a projected commit.
 pub struct GraphLabel {
-    /// Stable label identity, `<kind>:<title>`.
-    pub id: String,
     /// Text supplied by Git after removing transport prefixes.
     pub title: String,
     /// Reference category used by hosts for styling.
@@ -156,9 +143,10 @@ pub enum PrintDirection {
     Down,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-/// One route from a commit node to a parent, in the next row's lane coordinates.
+/// One route from a commit node to a parent, which the tests check the topology with. Hosts
+/// draw the print elements instead.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphParentEdge {
     /// Edge identity shared with the print elements that draw it.
     pub id: String,
@@ -166,8 +154,6 @@ pub struct GraphParentEdge {
     pub parent_hash: String,
     /// Lane the route occupies in the next row, or `None` at the last row.
     pub target_lane: Option<usize>,
-    /// Signed color ID of the route.
-    pub color_id: i32,
     /// The parent is outside the loaded history.
     pub is_missing: bool,
     /// The parent is a visible ancestor reached through filtered-out commits.
@@ -176,9 +162,12 @@ pub struct GraphParentEdge {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-/// A half-edge through a row center; both halves meet at the row boundary midpoint.
+/// A half-edge through a row center; both halves meet at the row boundary midpoint. Fields
+/// that hold their usual value are left out, as a large window has tens of thousands of halves.
 pub struct GraphPrintElement {
-    /// `<edge id>:<direction>`.
+    /// `<edge id>:<direction>`, which the tests match halves with.
+    #[cfg(test)]
+    #[serde(skip)]
     pub id: String,
     /// Lane of this half in the current row.
     pub position: usize,
@@ -189,14 +178,19 @@ pub struct GraphPrintElement {
     /// Signed color ID of the edge.
     pub color_id: i32,
     /// Filtered topology drawn as a dotted line.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_dotted: bool,
     /// The edge ends at an unloaded parent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_missing: bool,
     /// Long edges and unloaded parents end with a directional marker.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub has_arrow: bool,
     /// No matching half exists in the neighbouring row.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_terminal: bool,
-    /// Loaded visible endpoint; missing history never invents a target.
+    /// The loaded visible commit an arrow leads to; missing history never invents a target.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target_hash: Option<String>,
     /// Positive, projection-local ID of the visible chain this half-edge belongs to.
     pub hover_chain: usize,
@@ -215,10 +209,12 @@ pub struct GraphRow {
     /// Signed color ID of the node.
     pub color_id: i32,
     /// Permanent layout index, independent of screen lanes.
+    #[cfg(test)]
+    #[serde(skip)]
     pub layout_index: i64,
-    /// Color ID of every row-center element, by lane.
-    pub incoming_lane_colors: Vec<i32>,
     /// Routes leaving this commit toward its parents.
+    #[cfg(test)]
+    #[serde(skip)]
     pub parent_edges: Vec<GraphParentEdge>,
     /// Typed decoration labels in source order.
     pub labels: Vec<GraphLabel>,
@@ -298,7 +294,6 @@ fn local_name(name: &str) -> &str {
 
 fn label(title: &str, kind: GraphLabelKind) -> GraphLabel {
     GraphLabel {
-        id: format!("{}:{title}", kind.name()),
         title: title.to_string(),
         kind,
     }
@@ -546,18 +541,19 @@ fn permanent_layout(labels: &[Vec<GraphLabel>], topology: &Topology) -> Permanen
 // MARK: - visible edges
 
 #[derive(Debug)]
-struct Edge {
+struct Edge<'a> {
     up: usize,
     down: Option<usize>,
-    parent_hash: String,
+    parent_hash: &'a str,
     dotted: bool,
 }
 
-impl Edge {
+#[cfg(test)]
+impl Edge<'_> {
     fn id(&self) -> String {
         let target = self
             .down
-            .map_or_else(|| self.parent_hash.clone(), |down| down.to_string());
+            .map_or_else(|| self.parent_hash.to_string(), |down| down.to_string());
         format!("{}:{target}:{}", self.up, self.dotted)
     }
 }
@@ -566,7 +562,7 @@ impl Edge {
 struct EdgeBuilder<'a> {
     commits: &'a [CommitInput],
     visible_rows: &'a [Option<usize>],
-    edges: Vec<Edge>,
+    edges: Vec<Edge<'a>>,
     pairs: HashSet<(usize, usize)>,
 }
 
@@ -579,7 +575,7 @@ impl EdgeBuilder<'_> {
             self.edges.push(Edge {
                 up: u,
                 down: Some(d),
-                parent_hash: self.commits[down].hash.clone(),
+                parent_hash: &self.commits[down].hash,
                 dotted,
             });
         }
@@ -653,26 +649,26 @@ fn dotted_edges(topology: &Topology, visible: &[bool], builder: &mut EdgeBuilder
 /// Boundary DAG node for unloaded ancestors behind hidden commits: the local
 /// unloaded hashes and the links to older groups.
 #[derive(Hash, PartialEq, Eq)]
-struct MissingGroup {
-    hashes: Vec<String>,
+struct MissingGroup<'a> {
+    hashes: Vec<&'a str>,
     parents: Vec<usize>,
 }
 
 /// Projects unloaded ancestors through hidden commits without storing a full
 /// reachable-hash set at every hidden node. Returns `(visible row, hash)` pairs.
-fn missing_parents(
-    commits: &[CommitInput],
+fn missing_parents<'a>(
+    commits: &'a [CommitInput],
     topology: &Topology,
     visible: &[usize],
     visible_flags: &[bool],
-) -> Vec<(usize, String)> {
+) -> Vec<(usize, &'a str)> {
     let mut found = Vec::new();
     if visible.is_empty() {
         return found;
     }
     let mut group_for_row: Vec<Option<usize>> = vec![None; commits.len()];
-    let mut groups: Vec<MissingGroup> = Vec::new();
-    let mut group_ids: HashMap<(Vec<String>, Vec<usize>), usize> = HashMap::new();
+    let mut groups: Vec<MissingGroup<'a>> = Vec::new();
+    let mut group_ids: HashMap<(Vec<&'a str>, Vec<usize>), usize> = HashMap::new();
     for row in (0..commits.len()).rev() {
         // A visible ancestor owns its own continuation. Duplicate page entries
         // and unrelated hidden roots cannot introduce fake edges.
@@ -682,10 +678,10 @@ fn missing_parents(
         let mut hashes = commits[row]
             .parent_hashes
             .iter()
-            .filter(|hash| !topology.by_hash.contains_key(hash.as_str()))
-            .cloned()
+            .map(String::as_str)
+            .filter(|hash| !topology.by_hash.contains_key(hash))
             .collect::<Vec<_>>();
-        hashes.sort();
+        hashes.sort_unstable();
         hashes.dedup();
         let mut inherited = topology.parents[row]
             .iter()
@@ -723,7 +719,7 @@ fn missing_parents(
                 continue;
             }
             visited[id] = row;
-            missing.extend(groups[id].hashes.iter().map(String::as_str));
+            missing.extend(groups[id].hashes.iter().copied());
             pending.extend(groups[id].parents.iter().copied());
         }
         let direct = commits[row]
@@ -735,7 +731,7 @@ fn missing_parents(
         sorted.sort_unstable();
         for hash in sorted {
             if !direct.contains(hash) {
-                found.push((row, hash.to_string()));
+                found.push((row, hash));
             }
         }
     }
@@ -756,7 +752,7 @@ struct Layout<'a> {
     visible: &'a [usize],
     indices: &'a [i64],
     colors: &'a [i32],
-    edges: &'a [Edge],
+    edges: &'a [Edge<'a>],
 }
 
 impl Layout<'_> {
@@ -764,7 +760,7 @@ impl Layout<'_> {
         self.indices[self.visible[visible_row]]
     }
 
-    fn edge_color(&self, edge: &Edge) -> i32 {
+    fn edge_color(&self, edge: &Edge<'_>) -> i32 {
         let up = self.visible[edge.up];
         let Some(down) = edge.down.map(|down| self.visible[down]) else {
             return self.colors[up];
@@ -776,7 +772,7 @@ impl Layout<'_> {
         }]
     }
 
-    fn compare_edge_node(&self, edge: &Edge, node: usize) -> i64 {
+    fn compare_edge_node(&self, edge: &Edge<'_>, node: usize) -> i64 {
         let node_index = self.layout_index(node);
         let Some(down) = edge.down else {
             return self.layout_index(edge.up) - node_index;
@@ -827,7 +823,7 @@ fn element_key(element: Element) -> i64 {
     }
 }
 
-fn recommended_width(visible_count: usize, edges: &[Edge], options: DisplayOptions) -> usize {
+fn recommended_width(visible_count: usize, edges: &[Edge<'_>], options: DisplayOptions) -> usize {
     let count = RECOMMENDED_WIDTH_SAMPLE_SIZE.min(visible_count);
     if count <= 1 {
         return count;
@@ -1013,7 +1009,7 @@ fn project_commits(
                 builder.edges.push(Edge {
                     up: visible_rows[row].expect("visible rows are indexed"),
                     down: None,
-                    parent_hash: hash.clone(),
+                    parent_hash: hash,
                     dotted: false,
                 });
             }
@@ -1039,7 +1035,7 @@ fn project_commits(
                     .unwrap_or(usize::MAX)
                     .cmp(&right.down.unwrap_or(usize::MAX))
             })
-            .then_with(|| left.parent_hash.cmp(&right.parent_hash))
+            .then_with(|| left.parent_hash.cmp(right.parent_hash))
     });
 
     let layout = Layout {
@@ -1059,6 +1055,7 @@ fn build_rows(
 ) -> GraphProjection {
     let edges = layout.edges;
     let row_count = layout.visible.len();
+    #[cfg(test)]
     let edge_ids = edges.iter().map(Edge::id).collect::<Vec<_>>();
     let mut elements = vec![vec![Element::Node]; row_count];
     let mut adjacent = vec![Vec::<usize>::new(); row_count];
@@ -1087,7 +1084,8 @@ fn build_rows(
         }
     }
 
-    let mut positions = vec![HashMap::<usize, usize>::new(); row_count];
+    // The lane of each edge that touches a row, by edge.
+    let mut positions = vec![Vec::<(usize, usize)>::new(); row_count];
     let mut node_positions = vec![0usize; row_count];
     for row in 0..row_count {
         stable_sort(&mut elements[row], |left, right| {
@@ -1103,15 +1101,21 @@ fn build_rows(
                 Element::Node => {
                     node_positions[row] = position;
                     for &edge in &adjacent[row] {
-                        positions[row].insert(edge, position);
+                        positions[row].push((edge, position));
                     }
                 }
                 Element::Edge(edge) => {
-                    positions[row].insert(*edge, position);
+                    positions[row].push((*edge, position));
                 }
             }
         }
+        positions[row].sort_unstable();
     }
+    let lane_of = |row: usize, edge: usize| {
+        let lanes = positions.get(row)?;
+        let at = lanes.binary_search_by_key(&edge, |&(edge, _)| edge).ok()?;
+        Some(lanes[at].1)
+    };
 
     let mut edge_hover_chains = (1..=edges.len()).collect::<Vec<_>>();
     let mut rows = Vec::with_capacity(row_count);
@@ -1147,9 +1151,7 @@ fn build_rows(
                         PrintDirection::Up => row.checked_sub(1),
                         PrintDirection::Down => Some(row + 1),
                     };
-                    let next_position = next
-                        .and_then(|next| positions.get(next))
-                        .and_then(|map| map.get(&id).copied());
+                    let next_position = next.and_then(|next| lane_of(next, id));
                     let has_arrow = match edge.down {
                         Some(down) => {
                             let span = down - edge.up;
@@ -1169,6 +1171,7 @@ fn build_rows(
                         continue;
                     }
                     prints.push(GraphPrintElement {
+                        #[cfg(test)]
                         id: format!(
                             "{}:{}",
                             edge_ids[id],
@@ -1186,7 +1189,7 @@ fn build_rows(
                         is_missing: edge.down.is_none(),
                         has_arrow,
                         is_terminal: next_position.is_none(),
-                        target_hash: edge.down.map(|down| {
+                        target_hash: edge.down.filter(|_| has_arrow).map(|down| {
                             let target = if direction == PrintDirection::Down {
                                 down
                             } else {
@@ -1205,14 +1208,9 @@ fn build_rows(
             lane: node_positions[row],
             lane_count: elements[row].len(),
             color_id: layout.colors[node],
+            #[cfg(test)]
             layout_index: layout.indices[node],
-            incoming_lane_colors: elements[row]
-                .iter()
-                .map(|element| match element {
-                    Element::Edge(id) => layout.edge_color(&edges[*id]),
-                    Element::Node => layout.colors[node],
-                })
-                .collect(),
+            #[cfg(test)]
             parent_edges: adjacent[row]
                 .iter()
                 .filter(|&&id| edges[id].up == row)
@@ -1220,9 +1218,8 @@ fn build_rows(
                     let edge = &edges[id];
                     GraphParentEdge {
                         id: edge_ids[id].clone(),
-                        parent_hash: edge.parent_hash.clone(),
-                        target_lane: positions.get(row + 1).and_then(|map| map.get(&id).copied()),
-                        color_id: layout.edge_color(edge),
+                        parent_hash: edge.parent_hash.to_string(),
+                        target_lane: lane_of(row + 1, id),
                         is_missing: edge.down.is_none(),
                         is_dotted: edge.dotted,
                     }
