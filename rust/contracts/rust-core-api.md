@@ -815,6 +815,11 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.builtinNavigation` | Return lightweight current-file definition/reference locations |
 | `lsp.mergeCompletions` | Choose which candidates survive when several prioritized providers complete at one position |
 | `lsp.activationPolicy` | Decide whether a language server may start automatically after failures, using a platform monotonic clock |
+| `lsp.serverConfiguration.resolve` | Choose the server of a language among plugins' and the user's own, and merge the user's overrides |
+| `lsp.serverConfiguration.plan` | Apply overrides to a launch plan, or plan a server of the user's own |
+| `lsp.serverConfiguration.scriptRun` | Plan one run of a tuning script: interpreter, standard input and bounds |
+| `lsp.serverConfiguration.applyScript` | Apply a tuning script's standard output to a launch plan |
+| `lsp.serverConfiguration.edit` | Edit and format a language's server configuration document |
 | `lsp.problems.query` | Filter, order, and group Problems tool-window diagnostics, count them by severity, and lay the tree rows out |
 | `lsp.references.query` | Group Find Usages locations by file and lay out the References tool window's visible rows, selection, and previous/next usages |
 | `lsp.references.lines` | Show the lines of References tool-window usages with highlighted usage ranges, as search results show theirs |
@@ -4182,6 +4187,49 @@ history. `nowMs` must come from a monotonic clock; a reading earlier than the
 stored failure restarts the cooldown. Cases:
 `rust/fixtures/lsp/activation-policy-v1.json`.
 
+`lsp.serverConfiguration.*` implement the per-language server choice and its
+overrides. Each language has its own document, `{ server?, servers?: { <key>: {
+displayName?, command?, arguments?, environment?, initializationOptions?,
+workspaceConfiguration?, script?: { path, command? } } } }`; `server` is the
+key of the chosen one, unknown members are refused, and a document is at most
+1 MiB. The layers, from weakest to strongest, are `global`
+(`lsp/<languageID>.json` in the host's user configuration directory), `project`
+(`.lithe/lsp/<languageID>.json`) and `local`
+(`.lithe/lsp/<languageID>.local.json`). The key of a plugin's server is
+`<pluginID>:<serverID>`; a key without `:` is a server of the user's own, which
+needs `command`.
+
+`resolve` accepts `{ candidates: [{ pluginID, serverID, displayName }], layers:
+{ global?, project?, local? }, projectCodeAllowed }`, the candidates and the
+texts of the documents being one language's. Without `projectCodeAllowed` the project's two
+documents are ignored, since they can name programs. It returns `{ servers:
+[{ key, kind, displayName, pluginID? }], chosenBy?, missingChoice?, server?,
+overrides, script?, requiresTrust, problems }`. The strongest layer that names a
+server decides; a name that is not available is `missingChoice` and the first
+server runs, as it does with no choice. Overrides merge by layer: objects by
+member, any other value whole, and a layer that sets `command` drops the weaker
+layers' `arguments`. The strongest `script` wins and carries its `layer`; its
+path must be under `scripts/` relative to that document's directory. `requiresTrust` is true for a
+server of the user's own, a replaced `command` and a script: the host then
+starts nothing in an untrusted workspace. A malformed document is left out and
+reported as `{ layer, message, line?, column? }`.
+
+`plan` accepts `{ plan?, overrides }` and returns `{ plan }`. A replaced command
+becomes `launch: { kind: "command", command }`, clears `validationArguments`,
+`runtimeRequirements` and `requiredPackagePaths`, and takes only the overrides'
+`arguments`; the host resolves the command on `PATH` or as an absolute path and
+refuses one inside the project. `scriptRun` accepts `{ script, firstLine,
+windows, languageID, server, os, arch, workspace, plan }` and returns `{
+command, input, timeoutMilliseconds, maximumOutputBytes }`. `command` is the
+script's own or its `#!` line's, empty when neither names one; the host appends
+the script's path and writes `input` to standard input. `applyScript` accepts `{
+plan, output }` and returns `{ plan }`; blank output changes nothing, and any
+error leaves the host its unchanged plan. `edit` accepts `{ text?, edits?: [{
+kind: "select", server? } | { kind: "pluginEnabled", pluginID, serverID } | { kind: "setServer", server, value? }] }` and returns the
+formatted `{ text }`, keeping member order; no edits only formats. A single `pluginEnabled` edit preserves the original text when a custom server or that same plugin server is already selected. An invalid
+document is `invalid_request` whose `details` is JSON `{ message, line?, column?
+}`. Cases: `rust/fixtures/lsp/server-configuration-v1.json`.
+
 `lsp.problems.query` accepts the displayed diagnostics as
 `{ fileKey, displayPath, line, column, severity, message, source, code }`
 together with `groupBy` (`file` default, `severity`, `none`), `sortBy`
@@ -6531,9 +6579,8 @@ most 256 bytes, none listed twice, or `invalid_request`. `kind` is `confirmInsta
 rejection? }`. `plugins` lists every installed plugin once, ordered by ID, with
 its enablement once the steps ran; an uninstalled plugin is left out.
 Enablement is per plugin, not per version, and a plugin without a choice is
-disabled. One enabled plugin serves a language: a plugin whose choice enables it
-is still reported disabled when a plugin before it by ID is enabled and serves
-one of its languages. A plugin serves the languages of its newest installed
+disabled. Plugins that serve the same language stay enabled together; which
+server runs is `lsp.serverConfiguration.resolve`. A plugin serves the languages of its newest installed
 version, compared as `major.minor.patch`; a version that is not one ranks below
 every one that is. A choice for a plugin that is not installed is kept for a later
 installation. `changed` says the steps change the choice for the action's
@@ -6548,19 +6595,18 @@ backend and returns once they ended or gave up, `{ kind: "removeVersion",
 version }` removes one installed version and then forgets that version's
 approval record (the record stays when the removal failed), and
 `{ kind: "removeState" }` removes the state directory the plugin's programs
-wrote. `{ kind: "displacePlugin", pluginID, languageIDs }` is the one step on
-another plugin: the host records the choice `enabled: false` for `pluginID`, then
-stops its programs, and tells the user it turned that plugin off because the
-action's plugin serves `languageIDs` too. A failed step does not stop the steps after it; the host reports every
+wrote. `{ kind: "selectLanguageServer", languageIDs }` makes the plugin's server
+the user's choice for those languages: the host applies one `pluginEnabled` edit
+of `lsp.serverConfiguration.edit` to the user's global document of each and
+tells the user it can be changed back. A failed step does not stop the steps after it; the host reports every
 failure. `confirmInstall` records `enabled: true` only when the plugin has no
 choice, so a plugin disabled before an update stays disabled. `enable` records
 `true` unless already chosen. `disable` records `false` unless already chosen
 and then stops the programs, so nothing starts the plugin again while it stops.
-An `enable` or `confirmInstall` that leaves the plugin enabled ends with one
-`displacePlugin` for every other plugin, in ID order, whose choice enables it
-and which serves one of the same languages, naming the shared languages; this is
-what settles two plugins that choices made before the rule both enable. A
-`disable` displaces nothing, so the other plugin's choice can take over.
+An `enable` or `confirmInstall` that turns the plugin on ends with one
+`selectLanguageServer` when another enabled plugin serves some of its languages,
+naming the shared ones by ID. A plugin that was already enabled, such as one
+being updated, selects nothing.
 `uninstall` stops the programs, removes every installed version in version text
 order, forgets the choice if there is one and removes the state, so a later
 installation starts as a first one. Shared cases are in

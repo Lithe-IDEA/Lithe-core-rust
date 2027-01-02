@@ -180,3 +180,21 @@ fn malformed_requests_fail_with_invalid_request() {
         assert_eq!(response["error"]["code"], "invalid_request", "{command}");
     }
 }
+
+#[test]
+fn server_configuration_matches_shared_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/lsp/server-configuration-v1.json"
+    ))
+    .expect("fixture should be JSON");
+    for case in fixture["cases"].as_array().expect("cases") {
+        let command = case["command"].as_str().expect("command");
+        let response = execute(command, &case["request"]);
+        if let Some(code) = case.get("expectedError") {
+            assert_eq!(&response["error"]["code"], code, "{}", case["name"]);
+        } else {
+            assert_eq!(response["ok"], true, "{}: {response}", case["name"]);
+            assert_eq!(response["data"], case["response"], "{}", case["name"]);
+        }
+    }
+}

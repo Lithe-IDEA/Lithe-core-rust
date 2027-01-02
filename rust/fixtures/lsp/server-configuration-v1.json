@@ -1,0 +1,865 @@
+{
+  "description": "lsp.serverConfiguration.*: choosing a language's server, merging servers.json layers, tuning scripts and document edits.",
+  "cases": [
+    {
+      "name": "without a choice the first plugin's server runs",
+      "command": "lsp.serverConfiguration.resolve",
+      "request": {
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.first",
+            "serverID": "python",
+            "displayName": "First"
+          },
+          {
+            "pluginID": "dev.lithe.test.second",
+            "serverID": "python",
+            "displayName": "Second"
+          }
+        ],
+        "layers": {},
+        "projectCodeAllowed": true
+      },
+      "response": {
+        "servers": [
+          {
+            "key": "dev.lithe.test.first:python",
+            "kind": "plugin",
+            "displayName": "First",
+            "pluginID": "dev.lithe.test.first"
+          },
+          {
+            "key": "dev.lithe.test.second:python",
+            "kind": "plugin",
+            "displayName": "Second",
+            "pluginID": "dev.lithe.test.second"
+          }
+        ],
+        "server": {
+          "key": "dev.lithe.test.first:python",
+          "kind": "plugin",
+          "displayName": "First",
+          "pluginID": "dev.lithe.test.first"
+        },
+        "overrides": {},
+        "requiresTrust": false,
+        "problems": []
+      }
+    },
+    {
+      "name": "a language without servers has none",
+      "command": "lsp.serverConfiguration.resolve",
+      "request": {
+        "candidates": [],
+        "layers": {},
+        "projectCodeAllowed": true
+      },
+      "response": {
+        "servers": [],
+        "overrides": {},
+        "requiresTrust": false,
+        "problems": []
+      }
+    },
+    {
+      "name": "layers choose, merge and name a script",
+      "command": "lsp.serverConfiguration.resolve",
+      "request": {
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.first",
+            "serverID": "python",
+            "displayName": "First"
+          },
+          {
+            "pluginID": "dev.lithe.test.second",
+            "serverID": "python",
+            "displayName": "Second"
+          }
+        ],
+        "layers": {
+          "global": "{\"server\":\"mine\",\"servers\":{\"mine\":{\"displayName\":\"Mine\",\"command\":\"mine-ls\",\"arguments\":[\"--stdio\"],\"environment\":{\"A\":\"1\"},\"workspaceConfiguration\":{\"mine\":{\"level\":\"basic\",\"paths\":[\"a\"]}}}}}",
+          "project": "{\"servers\":{\"mine\":{\"workspaceConfiguration\":{\"mine\":{\"level\":\"strict\"}},\"script\":{\"path\":\"scripts/mine.py\"}}}}"
+        },
+        "projectCodeAllowed": true
+      },
+      "response": {
+        "servers": [
+          {
+            "key": "dev.lithe.test.first:python",
+            "kind": "plugin",
+            "displayName": "First",
+            "pluginID": "dev.lithe.test.first"
+          },
+          {
+            "key": "dev.lithe.test.second:python",
+            "kind": "plugin",
+            "displayName": "Second",
+            "pluginID": "dev.lithe.test.second"
+          },
+          {
+            "key": "mine",
+            "kind": "custom",
+            "displayName": "Mine"
+          }
+        ],
+        "chosenBy": "global",
+        "server": {
+          "key": "mine",
+          "kind": "custom",
+          "displayName": "Mine"
+        },
+        "overrides": {
+          "command": "mine-ls",
+          "arguments": [
+            "--stdio"
+          ],
+          "environment": {
+            "A": "1"
+          },
+          "workspaceConfiguration": {
+            "mine": {
+              "level": "strict",
+              "paths": [
+                "a"
+              ]
+            }
+          }
+        },
+        "script": {
+          "layer": "project",
+          "path": "scripts/mine.py"
+        },
+        "requiresTrust": true,
+        "problems": []
+      }
+    },
+    {
+      "name": "an untrusted workspace does not read project documents",
+      "command": "lsp.serverConfiguration.resolve",
+      "request": {
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.first",
+            "serverID": "python",
+            "displayName": "First"
+          },
+          {
+            "pluginID": "dev.lithe.test.second",
+            "serverID": "python",
+            "displayName": "Second"
+          }
+        ],
+        "layers": {
+          "project": "{\"server\":\"mine\",\"servers\":{\"mine\":{\"displayName\":\"Mine\",\"command\":\"mine-ls\",\"arguments\":[\"--stdio\"],\"environment\":{\"A\":\"1\"},\"workspaceConfiguration\":{\"mine\":{\"level\":\"basic\",\"paths\":[\"a\"]}}}}}"
+        },
+        "projectCodeAllowed": false
+      },
+      "response": {
+        "servers": [
+          {
+            "key": "dev.lithe.test.first:python",
+            "kind": "plugin",
+            "displayName": "First",
+            "pluginID": "dev.lithe.test.first"
+          },
+          {
+            "key": "dev.lithe.test.second:python",
+            "kind": "plugin",
+            "displayName": "Second",
+            "pluginID": "dev.lithe.test.second"
+          }
+        ],
+        "server": {
+          "key": "dev.lithe.test.first:python",
+          "kind": "plugin",
+          "displayName": "First",
+          "pluginID": "dev.lithe.test.first"
+        },
+        "overrides": {},
+        "requiresTrust": false,
+        "problems": []
+      }
+    },
+    {
+      "name": "the strongest layer that names a server decides",
+      "command": "lsp.serverConfiguration.resolve",
+      "request": {
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.first",
+            "serverID": "python",
+            "displayName": "First"
+          },
+          {
+            "pluginID": "dev.lithe.test.second",
+            "serverID": "python",
+            "displayName": "Second"
+          }
+        ],
+        "layers": {
+          "global": "{\"server\":\"mine\",\"servers\":{\"mine\":{\"displayName\":\"Mine\",\"command\":\"mine-ls\",\"arguments\":[\"--stdio\"],\"environment\":{\"A\":\"1\"},\"workspaceConfiguration\":{\"mine\":{\"level\":\"basic\",\"paths\":[\"a\"]}}}}}",
+          "local": "{\"server\":\"dev.lithe.test.second:python\"}"
+        },
+        "projectCodeAllowed": true
+      },
+      "response": {
+        "servers": [
+          {
+            "key": "dev.lithe.test.first:python",
+            "kind": "plugin",
+            "displayName": "First",
+            "pluginID": "dev.lithe.test.first"
+          },
+          {
+            "key": "dev.lithe.test.second:python",
+            "kind": "plugin",
+            "displayName": "Second",
+            "pluginID": "dev.lithe.test.second"
+          },
+          {
+            "key": "mine",
+            "kind": "custom",
+            "displayName": "Mine"
+          }
+        ],
+        "chosenBy": "local",
+        "server": {
+          "key": "dev.lithe.test.second:python",
+          "kind": "plugin",
+          "displayName": "Second",
+          "pluginID": "dev.lithe.test.second"
+        },
+        "overrides": {},
+        "requiresTrust": false,
+        "problems": []
+      }
+    },
+    {
+      "name": "a choice that is not available falls back and is reported",
+      "command": "lsp.serverConfiguration.resolve",
+      "request": {
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.first",
+            "serverID": "python",
+            "displayName": "First"
+          },
+          {
+            "pluginID": "dev.lithe.test.second",
+            "serverID": "python",
+            "displayName": "Second"
+          }
+        ],
+        "layers": {
+          "global": "{\"server\":\"gone:python\"}"
+        },
+        "projectCodeAllowed": true
+      },
+      "response": {
+        "servers": [
+          {
+            "key": "dev.lithe.test.first:python",
+            "kind": "plugin",
+            "displayName": "First",
+            "pluginID": "dev.lithe.test.first"
+          },
+          {
+            "key": "dev.lithe.test.second:python",
+            "kind": "plugin",
+            "displayName": "Second",
+            "pluginID": "dev.lithe.test.second"
+          }
+        ],
+        "missingChoice": "gone:python",
+        "server": {
+          "key": "dev.lithe.test.first:python",
+          "kind": "plugin",
+          "displayName": "First",
+          "pluginID": "dev.lithe.test.first"
+        },
+        "overrides": {},
+        "requiresTrust": false,
+        "problems": []
+      }
+    },
+    {
+      "name": "replacing a plugin's command drops weaker arguments and needs trust",
+      "command": "lsp.serverConfiguration.resolve",
+      "request": {
+        "candidates": [
+          {
+            "pluginID": "dev.lithe.test.first",
+            "serverID": "python",
+            "displayName": "First"
+          },
+          {
+            "pluginID": "dev.lithe.test.second",
+            "serverID": "python",
+            "displayName": "Second"
+          }
+        ],
+        "layers": {
+          "global": "{\"servers\":{\"dev.lithe.test.first:python\":{\"arguments\":[\"old\"]}}}",
+          "local": "{\"servers\":{\"dev.lithe.test.first:python\":{\"command\":\"other\"}}}"
+        },
+        "projectCodeAllowed": true
+      },
+      "response": {
+        "servers": [
+          {
+            "key": "dev.lithe.test.first:python",
+            "kind": "plugin",
+            "displayName": "First",
+            "pluginID": "dev.lithe.test.first"
+          },
+          {
+            "key": "dev.lithe.test.second:python",
+            "kind": "plugin",
+            "displayName": "Second",
+            "pluginID": "dev.lithe.test.second"
+          }
+        ],
+        "server": {
+          "key": "dev.lithe.test.first:python",
+          "kind": "plugin",
+          "displayName": "First",
+          "pluginID": "dev.lithe.test.first"
+        },
+        "overrides": {
+          "command": "other"
+        },
+        "requiresTrust": true,
+        "problems": []
+      }
+    },
+    {
+      "name": "overrides merge into a plugin's plan",
+      "command": "lsp.serverConfiguration.plan",
+      "request": {
+        "plan": {
+          "launch": {
+            "kind": "packaged",
+            "path": "bin/ls"
+          },
+          "arguments": [
+            "lsp"
+          ],
+          "environment": null,
+          "requiredPackagePaths": [
+            "bin/ls"
+          ],
+          "workspaceConfiguration": {
+            "a": {
+              "b": 1,
+              "c": 2
+            }
+          }
+        },
+        "overrides": {
+          "environment": {
+            "X": "1"
+          },
+          "workspaceConfiguration": {
+            "a": {
+              "b": 3
+            }
+          }
+        }
+      },
+      "response": {
+        "plan": {
+          "launch": {
+            "kind": "packaged",
+            "path": "bin/ls"
+          },
+          "arguments": [
+            "lsp"
+          ],
+          "environment": {
+            "X": "1"
+          },
+          "requiredPackagePaths": [
+            "bin/ls"
+          ],
+          "workspaceConfiguration": {
+            "a": {
+              "b": 3,
+              "c": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a replaced command starts a new command line",
+      "command": "lsp.serverConfiguration.plan",
+      "request": {
+        "plan": {
+          "launch": {
+            "kind": "tool",
+            "tool": "t"
+          },
+          "arguments": [
+            "run",
+            "x"
+          ],
+          "requiredPackagePaths": [
+            "bin/ls"
+          ]
+        },
+        "overrides": {
+          "command": "/opt/ls"
+        }
+      },
+      "response": {
+        "plan": {
+          "launch": {
+            "kind": "command",
+            "command": "/opt/ls"
+          },
+          "arguments": [],
+          "requiredPackagePaths": [],
+          "validationArguments": [],
+          "runtimeRequirements": [],
+          "environment": {}
+        }
+      }
+    },
+    {
+      "name": "a server of the user's own needs a command",
+      "command": "lsp.serverConfiguration.plan",
+      "request": {
+        "overrides": {}
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "a script's answer merges last",
+      "command": "lsp.serverConfiguration.applyScript",
+      "request": {
+        "plan": {
+          "arguments": [
+            "lsp"
+          ],
+          "workspaceConfiguration": {
+            "python": {
+              "mode": "a"
+            }
+          }
+        },
+        "output": "{\"workspaceConfiguration\":{\"python\":{\"pythonPath\":\"/p\"}}}\n"
+      },
+      "response": {
+        "plan": {
+          "arguments": [
+            "lsp"
+          ],
+          "workspaceConfiguration": {
+            "python": {
+              "mode": "a",
+              "pythonPath": "/p"
+            }
+          },
+          "environment": {}
+        }
+      }
+    },
+    {
+      "name": "blank output changes nothing",
+      "command": "lsp.serverConfiguration.applyScript",
+      "request": {
+        "plan": {
+          "arguments": [
+            "lsp"
+          ]
+        },
+        "output": "\n"
+      },
+      "response": {
+        "plan": {
+          "arguments": [
+            "lsp"
+          ],
+          "environment": {}
+        }
+      }
+    },
+    {
+      "name": "output that is not an answer is refused",
+      "command": "lsp.serverConfiguration.applyScript",
+      "request": {
+        "plan": {},
+        "output": "hello"
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "an unknown member is refused",
+      "command": "lsp.serverConfiguration.applyScript",
+      "request": {
+        "plan": {},
+        "output": "{\"cwd\":\"/\"}"
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "choosing creates a document",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "edits": [
+          {
+            "kind": "select",
+            "server": "mine"
+          }
+        ]
+      },
+      "response": {
+        "text": "{\n  \"server\": \"mine\"\n}\n"
+      }
+    },
+    {
+      "name": "automatic choice removes the chosen server",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"server\":\"mine\"}",
+        "edits": [
+          {
+            "kind": "select"
+          }
+        ]
+      },
+      "response": {
+        "text": "{}\n"
+      }
+    },
+    {
+      "name": "an enabled plugin replaces a plugin's server",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"server\":\"a:python\"}",
+        "edits": [
+          {
+            "kind": "pluginEnabled",
+            "pluginID": "b",
+            "serverID": "python"
+          }
+        ]
+      },
+      "response": {
+        "text": "{\n  \"server\": \"b:python\"\n}\n"
+      }
+    },
+    {
+      "name": "an enabled plugin keeps the user's own server",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"server\":\"mine\"}",
+        "edits": [
+          {
+            "kind": "pluginEnabled",
+            "pluginID": "b",
+            "serverID": "python"
+          }
+        ]
+      },
+      "response": {
+        "text": "{\"server\":\"mine\"}"
+      }
+    },
+    {
+      "name": "formatting keeps member order",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"servers\":{\"z\":{\"command\":\"z\"},\"a\":{\"command\":\"a\"}}}"
+      },
+      "response": {
+        "text": "{\n  \"servers\": {\n    \"z\": {\n      \"command\": \"z\"\n    },\n    \"a\": {\n      \"command\": \"a\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a malformed document is refused",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{"
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "an unknown member is refused",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"languages\":{}}"
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "an unknown server member is refused",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"servers\":{\"a\":{\"cmd\":\"x\"}}}"
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "a script cannot edit a sibling language document",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"servers\":{\"a\":{\"script\":{\"path\":\"b.json\"}}}}"
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "a script cannot leave its directory",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"servers\":{\"a\":{\"script\":{\"path\":\"../x.sh\"}}}}"
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "env names the interpreter",
+      "command": "lsp.serverConfiguration.scriptRun",
+      "request": {
+        "script": {
+          "path": "scripts/x"
+        },
+        "firstLine": "#!/usr/bin/env python3",
+        "windows": false,
+        "languageID": "python",
+        "server": "mine",
+        "os": "macos",
+        "arch": "arm64",
+        "workspace": "/w",
+        "plan": {
+          "launch": {
+            "kind": "packaged"
+          },
+          "arguments": [
+            "lsp"
+          ],
+          "environment": {}
+        }
+      },
+      "response": {
+        "command": [
+          "python3"
+        ],
+        "input": "{\"version\":0,\"event\":\"launch\",\"language\":\"python\",\"server\":\"mine\",\"platform\":{\"os\":\"macos\",\"arch\":\"arm64\"},\"workspace\":\"/w\",\"configuration\":{\"arguments\":[\"lsp\"]}}",
+        "timeoutMilliseconds": 10000,
+        "maximumOutputBytes": 1048576
+      }
+    },
+    {
+      "name": "env -S passes arguments",
+      "command": "lsp.serverConfiguration.scriptRun",
+      "request": {
+        "script": {
+          "path": "scripts/x"
+        },
+        "firstLine": "#!/usr/bin/env -S node --no-warnings",
+        "windows": false,
+        "languageID": "python",
+        "server": "mine",
+        "os": "macos",
+        "arch": "arm64",
+        "workspace": "/w",
+        "plan": {
+          "launch": {
+            "kind": "packaged"
+          },
+          "arguments": [
+            "lsp"
+          ],
+          "environment": {}
+        }
+      },
+      "response": {
+        "command": [
+          "node",
+          "--no-warnings"
+        ],
+        "input": "{\"version\":0,\"event\":\"launch\",\"language\":\"python\",\"server\":\"mine\",\"platform\":{\"os\":\"macos\",\"arch\":\"arm64\"},\"workspace\":\"/w\",\"configuration\":{\"arguments\":[\"lsp\"]}}",
+        "timeoutMilliseconds": 10000,
+        "maximumOutputBytes": 1048576
+      }
+    },
+    {
+      "name": "an absolute interpreter is kept on Unix",
+      "command": "lsp.serverConfiguration.scriptRun",
+      "request": {
+        "script": {
+          "path": "scripts/x"
+        },
+        "firstLine": "#!/bin/bash -e",
+        "windows": false,
+        "languageID": "python",
+        "server": "mine",
+        "os": "macos",
+        "arch": "arm64",
+        "workspace": "/w",
+        "plan": {
+          "launch": {
+            "kind": "packaged"
+          },
+          "arguments": [
+            "lsp"
+          ],
+          "environment": {}
+        }
+      },
+      "response": {
+        "command": [
+          "/bin/bash",
+          "-e"
+        ],
+        "input": "{\"version\":0,\"event\":\"launch\",\"language\":\"python\",\"server\":\"mine\",\"platform\":{\"os\":\"macos\",\"arch\":\"arm64\"},\"workspace\":\"/w\",\"configuration\":{\"arguments\":[\"lsp\"]}}",
+        "timeoutMilliseconds": 10000,
+        "maximumOutputBytes": 1048576
+      }
+    },
+    {
+      "name": "Windows looks the interpreter up by name",
+      "command": "lsp.serverConfiguration.scriptRun",
+      "request": {
+        "script": {
+          "path": "scripts/x"
+        },
+        "firstLine": "#!/bin/bash -e",
+        "windows": true,
+        "languageID": "python",
+        "server": "mine",
+        "os": "macos",
+        "arch": "arm64",
+        "workspace": "/w",
+        "plan": {
+          "launch": {
+            "kind": "packaged"
+          },
+          "arguments": [
+            "lsp"
+          ],
+          "environment": {}
+        }
+      },
+      "response": {
+        "command": [
+          "bash",
+          "-e"
+        ],
+        "input": "{\"version\":0,\"event\":\"launch\",\"language\":\"python\",\"server\":\"mine\",\"platform\":{\"os\":\"macos\",\"arch\":\"arm64\"},\"workspace\":\"/w\",\"configuration\":{\"arguments\":[\"lsp\"]}}",
+        "timeoutMilliseconds": 10000,
+        "maximumOutputBytes": 1048576
+      }
+    },
+    {
+      "name": "the configured command wins",
+      "command": "lsp.serverConfiguration.scriptRun",
+      "request": {
+        "script": {
+          "path": "scripts/x",
+          "command": [
+            "powershell",
+            "-File"
+          ]
+        },
+        "firstLine": "#!/bin/sh",
+        "windows": true,
+        "languageID": "python",
+        "server": "mine",
+        "os": "macos",
+        "arch": "arm64",
+        "workspace": "/w",
+        "plan": {
+          "launch": {
+            "kind": "packaged"
+          },
+          "arguments": [
+            "lsp"
+          ],
+          "environment": {}
+        }
+      },
+      "response": {
+        "command": [
+          "powershell",
+          "-File"
+        ],
+        "input": "{\"version\":0,\"event\":\"launch\",\"language\":\"python\",\"server\":\"mine\",\"platform\":{\"os\":\"macos\",\"arch\":\"arm64\"},\"workspace\":\"/w\",\"configuration\":{\"arguments\":[\"lsp\"]}}",
+        "timeoutMilliseconds": 10000,
+        "maximumOutputBytes": 1048576
+      }
+    },
+    {
+      "name": "a script without an interpreter has none",
+      "command": "lsp.serverConfiguration.scriptRun",
+      "request": {
+        "script": {
+          "path": "scripts/x"
+        },
+        "firstLine": "Write-Output 1",
+        "windows": true,
+        "languageID": "python",
+        "server": "mine",
+        "os": "macos",
+        "arch": "arm64",
+        "workspace": "/w",
+        "plan": {
+          "launch": {
+            "kind": "packaged"
+          },
+          "arguments": [
+            "lsp"
+          ],
+          "environment": {}
+        }
+      },
+      "response": {
+        "command": [],
+        "input": "{\"version\":0,\"event\":\"launch\",\"language\":\"python\",\"server\":\"mine\",\"platform\":{\"os\":\"macos\",\"arch\":\"arm64\"},\"workspace\":\"/w\",\"configuration\":{\"arguments\":[\"lsp\"]}}",
+        "timeoutMilliseconds": 10000,
+        "maximumOutputBytes": 1048576
+      }
+    },
+    {
+      "name": "a malformed document is left out and its position reported",
+      "command": "lsp.serverConfiguration.resolve",
+      "request": {
+        "candidates": [],
+        "layers": {
+          "global": "{\n  \"sever\": \"mine\"\n}"
+        },
+        "projectCodeAllowed": true
+      },
+      "response": {
+        "servers": [],
+        "overrides": {},
+        "requiresTrust": false,
+        "problems": [
+          {
+            "layer": "global",
+            "message": "unknown field `sever`, expected `server` or `servers`",
+            "line": 2,
+            "column": 9
+          }
+        ]
+      }
+    },
+    {
+      "name": "choosing puts the server first and keeps the entries",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"servers\":{\"mine\":{\"command\":\"x\"}}}",
+        "edits": [
+          {
+            "kind": "select",
+            "server": "mine"
+          }
+        ]
+      },
+      "response": {
+        "text": "{\n  \"server\": \"mine\",\n  \"servers\": {\n    \"mine\": {\n      \"command\": \"x\"\n    }\n  }\n}\n"
+      }
+    }
+  ]
+}

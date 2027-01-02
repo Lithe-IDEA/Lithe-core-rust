@@ -17,13 +17,11 @@
 //! forgets the choice and removes the state the programs wrote, so a later installation starts
 //! as a first one.
 //!
-//! A language has one language server: two plugins that both serve it would race for every
-//! document of it, and neither would know the other answers too. So enabling a plugin, or
-//! confirming its installation while it is enabled, turns off every other enabled plugin whose
-//! newest installed version serves one of the same languages, and the host records that and
-//! stops their programs. Choices made before this rule can still enable two such plugins;
-//! enablement then keeps the first by ID and reports the others disabled, without changing the
-//! choices, so enabling one of them later is what settles it. Fixtures live in
+//! Plugins that serve the same language stay enabled together: only the server the user's
+//! configuration chooses runs (`lsp.serverConfiguration.resolve`), and the others keep their run,
+//! debug and build features. Enabling a plugin says the user wants its server, so when another
+//! enabled plugin serves one of its languages the host makes the new plugin's server the choice
+//! for the languages they share. Fixtures live in
 //! `rust/fixtures/plugins/installed-lifecycle.json`.
 
 pub mod selection;
@@ -120,12 +118,9 @@ enum Step {
     RemoveVersion { version: String },
     /// Remove the state directory the plugin's programs wrote.
     RemoveState,
-    /// Turn another plugin off because the action's plugin now serves `language_ids` too:
-    /// record the choice `enabled: false` for `plugin_id`, then stop its programs. Unlike the
-    /// other steps it is on `plugin_id`, not on the action's plugin.
-    DisplacePlugin {
-        #[serde(rename = "pluginID")]
-        plugin_id: String,
+    /// Make the plugin's server the user's choice for `language_ids`, which another enabled
+    /// plugin serves too (`lsp.serverConfiguration.edit`, `pluginEnabled`).
+    SelectLanguageServer {
         #[serde(rename = "languageIDs")]
         language_ids: Vec<String>,
     },
@@ -189,7 +184,7 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
     let served = served_languages(&request.installed);
     let Some(action) = &request.action else {
         return Ok(encode(Response {
-            plugins: enablement(&versions, &choices, &served, None),
+            plugins: enablement(&versions, &choices, None),
             changed: false,
             steps: Vec::new(),
             rejection: None,
@@ -203,7 +198,7 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
     let id = action.plugin_id.as_str();
     let Some(installed) = versions.get(id) else {
         return Ok(encode(Response {
-            plugins: enablement(&versions, &choices, &served, None),
+            plugins: enablement(&versions, &choices, None),
             changed: false,
             steps: Vec::new(),
             rejection: Some(NOT_INSTALLED),
@@ -249,41 +244,33 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
     if let Some(enabled) = after {
         choices.insert(id, enabled);
     }
-    if after == Some(true) {
-        steps.extend(displace_rivals(id, &served, &mut choices));
+    // An update of an enabled plugin keeps the server the user runs.
+    if after == Some(true) && chosen != Some(true) {
+        let language_ids = shared_languages(id, &served, &choices);
+        if !language_ids.is_empty() {
+            steps.push(Step::SelectLanguageServer { language_ids });
+        }
     }
     Ok(encode(Response {
-        plugins: enablement(&versions, &choices, &served, uninstalled),
+        plugins: enablement(&versions, &choices, uninstalled),
         changed: after != chosen,
         steps,
         rejection: None,
     }))
 }
 
-/// Every installed plugin but `left_out`, by ID, enabled only when its choice says so and no
-/// plugin before it by ID that is enabled already serves one of its languages.
+/// Every installed plugin but `left_out`, by ID, enabled only when its choice says so.
 fn enablement(
     versions: &BTreeMap<&str, BTreeSet<&str>>,
     choices: &BTreeMap<&str, bool>,
-    served: &BTreeMap<&str, BTreeSet<&str>>,
     left_out: Option<&str>,
 ) -> Vec<Choice> {
-    let none = BTreeSet::new();
-    let mut claimed: BTreeSet<&str> = BTreeSet::new();
     versions
         .keys()
         .filter(|id| Some(**id) != left_out)
-        .map(|id| {
-            let languages = served.get(id).unwrap_or(&none);
-            let enabled =
-                choices.get(id).copied().unwrap_or(false) && languages.is_disjoint(&claimed);
-            if enabled {
-                claimed.extend(languages.iter().copied());
-            }
-            Choice {
-                plugin_id: (*id).to_string(),
-                enabled,
-            }
+        .map(|id| Choice {
+            plugin_id: (*id).to_string(),
+            enabled: choices.get(id).copied().unwrap_or(false),
         })
         .collect()
 }
@@ -312,35 +299,24 @@ fn served_languages(installed: &[InstalledVersion]) -> BTreeMap<&str, BTreeSet<&
         .collect()
 }
 
-/// Turns off, in `choices`, every other enabled plugin that serves one of `id`'s languages, and
-/// returns the steps that make the host do the same, in plugin ID order.
-fn displace_rivals<'a>(
+/// The languages of `id` that another enabled plugin serves too, by ID.
+fn shared_languages(
     id: &str,
-    served: &BTreeMap<&'a str, BTreeSet<&'a str>>,
-    choices: &mut BTreeMap<&'a str, bool>,
-) -> Vec<Step> {
-    let Some(languages) = served.get(id).filter(|languages| !languages.is_empty()) else {
+    served: &BTreeMap<&str, BTreeSet<&str>>,
+    choices: &BTreeMap<&str, bool>,
+) -> Vec<String> {
+    let Some(languages) = served.get(id) else {
         return Vec::new();
     };
-    let mut steps = Vec::new();
-    for (other, other_languages) in served {
-        if *other == id || choices.get(other) != Some(&true) {
-            continue;
-        }
-        let shared: Vec<String> = languages
-            .intersection(other_languages)
-            .map(|language| (*language).to_string())
-            .collect();
-        if shared.is_empty() {
-            continue;
-        }
-        choices.insert(other, false);
-        steps.push(Step::DisplacePlugin {
-            plugin_id: (*other).to_string(),
-            language_ids: shared,
-        });
-    }
-    steps
+    languages
+        .iter()
+        .filter(|language| {
+            served.iter().any(|(other, others)| {
+                *other != id && choices.get(other) == Some(&true) && others.contains(*language)
+            })
+        })
+        .map(|language| (*language).to_string())
+        .collect()
 }
 
 /// Rejects a malformed `languageServers` list: too long, an empty or overlong ID, or an ID
