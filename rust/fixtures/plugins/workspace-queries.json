@@ -1,0 +1,14 @@
+[
+  {
+    "request": {"operation":"workspaceOutputFilter","lines":["error one","unrelated","警告 two","ERROR three"],"level":"errorOrWarning","tailLines":2},
+    "result": {"output":"警告 two\nERROR three\n","truncated":true}
+  },
+  {
+    "request": {"operation":"workspaceBuildPage","section":"targets","projectID":"app","offset":1,"limit":1,"selected":{},"rows":[{"targetID":"skip","projectID":"other"},{"targetID":"a","projectID":"app"},{"targetID":"b","projectID":"app"},{"targetID":"c","projectID":"app"}]},
+    "result": {"section":"targets","selected":{},"offset":1,"items":[{"targetID":"b","projectID":"app"}],"hasMore":true,"nextOffset":2,"truncated":false}
+  },
+  {
+    "request": {"operation":"workspaceExecutionWait","kind":"run","waitMilliseconds":0},
+    "result": {"until":"finished","milliseconds":0}
+  }
+]
