@@ -8810,6 +8810,45 @@ fn remote_diagnostics_open_preserves_unrelated_queued_withdrawals() {
 }
 
 #[test]
+fn unrelated_open_and_watcher_changes_preserve_queued_workspace_reports() {
+    let workspace = TemporaryWorkspace::recursive("diagnostic-queue-disk");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness.server.complete_initialize(ready_capabilities());
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let uri = |name: &str| {
+        url::Url::from_file_path(workspace.root.join(name))
+            .unwrap()
+            .to_string()
+    };
+    let disk = uri("reactor/module-a/nested/main.go");
+    let other = uri("other.go");
+    std::fs::write(workspace.root.join("other.go"), "package other\n").unwrap();
+    let (waiting, release) = hold_remote_diagnostic(&session, 0);
+    queue_diagnostics(&session, "untitled:barrier", Value::Null, "ignored");
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    queue_diagnostics(&session, &disk, Value::Null, "keep");
+    queue_diagnostics(&session, &other, Value::Null, "discard");
+    harness.sync(&uri("active.go"), "active");
+    session
+        .workspace_files_changed(vec![WorkspaceFileChange {
+            uri: other.replace("other.go", "%6Fther.go"),
+            kind: WorkspaceFileChangeKind::Changed,
+        }])
+        .unwrap();
+    release.send(()).unwrap();
+    session.wait_for_diagnostics();
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(disk, vec!["keep".to_owned()])]
+    );
+    session.stop().unwrap();
+    harness.server.exit(Some(0));
+    harness.await_state(LspLifecycleState::Stopped);
+    harness.engine.destroy(&session.id).unwrap();
+}
+
+#[test]
 fn remote_diagnostics_recheck_ownership_after_queueing_and_during_validation() {
     for change in [
         "open",

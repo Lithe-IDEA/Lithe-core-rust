@@ -30,7 +30,17 @@ pub(super) struct RemoteDiagnostics {
     policy_revision: Option<u64>,
     edit_revision: u64,
     ownership_revision: u64,
+    changed: BTreeMap<Arc<str>, Arc<OwnershipChange>>,
+    changed_bytes: usize,
     edited: BTreeMap<String, u64>,
+}
+
+/// Resolve a changed link once on the worker, never under the session lock.
+/// A burst of queued reports can share the same lookup.
+pub(super) struct OwnershipChange {
+    revision: u64,
+    pub(super) uri: Arc<str>,
+    pub(super) resolved: OnceLock<Option<PathBuf>>,
 }
 
 impl RemoteDiagnostics {
@@ -140,9 +150,44 @@ impl RemoteDiagnostics {
 
     /// Unresolved aliases may change owners on open, close or a watcher event.
     /// A publication addressed to another open buffer keeps its owner.
-    pub(super) fn ownership_changed(&mut self) {
+    pub(super) fn ownership_changed(&mut self, uri: &str) {
+        if self.validating.is_none() && self.pending.is_empty() {
+            return;
+        }
+        if !self.changed.contains_key(uri) {
+            if self.changed.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES
+                || self.changed_bytes + uri.len() > MAX_PENDING_BYTES
+            {
+                *self = Self::default();
+                return;
+            }
+            self.changed_bytes += uri.len();
+        }
         self.edit_revision += 1;
         self.ownership_revision = self.edit_revision;
+        let uri: Arc<str> = Arc::from(uri);
+        self.changed.insert(
+            Arc::clone(&uri),
+            Arc::new(OwnershipChange {
+                revision: self.edit_revision,
+                uri,
+                resolved: OnceLock::new(),
+            }),
+        );
+    }
+
+    /// Only the files touched since receipt can invalidate a queued disk report.
+    pub(super) fn changes_since(&self, revision: u64) -> (u64, Vec<Arc<OwnershipChange>>) {
+        if self.paths_current(revision) {
+            return (self.ownership_revision, Vec::new());
+        }
+        let changes = self
+            .changed
+            .values()
+            .filter(|x| x.revision > revision)
+            .cloned()
+            .collect();
+        (self.ownership_revision, changes)
     }
 
     /// Whether a path lookup still describes the owners at publication time.
@@ -245,6 +290,8 @@ impl RuntimeSession {
             }
             if queue.validating.take().is_some() {
                 queue.edited.clear();
+                queue.changed.clear();
+                queue.changed_bytes = 0;
                 #[cfg(test)]
                 self.event_signal.notify_all();
             }

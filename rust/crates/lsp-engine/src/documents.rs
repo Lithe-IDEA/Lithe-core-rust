@@ -73,10 +73,10 @@ impl RuntimeSession {
             let mut state = self.lock_state()?;
             ensure_not_terminal(state.lifecycle)?;
             state.hover_cache.clear();
-            if let Some(queue) = &mut state.remote_diagnostics {
-                queue.ownership_changed();
-            }
             for uri in normalized.keys().chain(&excluded) {
+                if let Some(queue) = &mut state.remote_diagnostics {
+                    queue.ownership_changed(uri);
+                }
                 self.withdraw_disk_diagnostics(&mut state, uri);
             }
             if normalized.is_empty() {
@@ -167,7 +167,7 @@ impl RuntimeSession {
                 messages = response.messages;
                 if let Some(queue) = &mut state.remote_diagnostics {
                     if opening {
-                        queue.ownership_changed();
+                        queue.ownership_changed(&uri);
                     }
                     queue.edited(&uri);
                 }
@@ -243,12 +243,6 @@ impl RuntimeSession {
             // Use the client's URI comparison before considering links.
             let open = lithe_lsp_client::open_document_for_server_uri(documents, uri)
                 .map(|document| document.uri.clone());
-            let Some(queue) = &state.remote_diagnostics else {
-                return Ok(());
-            };
-            if open.is_none() && !items.is_empty() && !queue.paths_current(edit_revision) {
-                return Ok(());
-            }
             let pending = if open.is_some() {
                 Vec::new()
             } else {
@@ -292,6 +286,26 @@ impl RuntimeSession {
                     && !self.lock_state()?.workspace_diagnostics.is_empty())))
         .then(|| resolved_file_of_uri(uri))
         .flatten();
+        // Changes to an unrelated file must not discard the rest of a
+        // workspace compilation. Compare spellings and links off the reader.
+        let mut checked_revision = edit_revision;
+        if open.is_none() && !items.is_empty() {
+            let (revision, changes) = {
+                let state = self.lock_state()?;
+                let Some(queue) = &state.remote_diagnostics else {
+                    return Ok(());
+                };
+                queue.changes_since(edit_revision)
+            };
+            checked_revision = revision;
+            for change in changes {
+                if lithe_protocol::cancellation::check().is_err()
+                    || self.diagnostic_owner_changed(&change, key, published.as_deref())
+                {
+                    return Ok(());
+                }
+            }
+        }
         let redirected = if let Some(path) = published.as_deref() {
             let paths = pending
                 .into_iter()
@@ -304,7 +318,7 @@ impl RuntimeSession {
             if lithe_protocol::cancellation::check().is_err() {
                 return Ok(());
             }
-            if !queue.paths_current(edit_revision) {
+            if !queue.paths_current(checked_revision) {
                 if !items.is_empty() {
                     return Ok(());
                 }
@@ -369,7 +383,7 @@ impl RuntimeSession {
         {
             return Ok(());
         }
-        if open.is_none() && !queue.paths_current(edit_revision) {
+        if open.is_none() && !queue.paths_current(checked_revision) {
             // This worker is the only disk publisher. A queued withdrawal can
             // still clear an earlier disk key, but must never enter a new buffer.
             if items.is_empty() && target.is_some() {
@@ -426,6 +440,36 @@ impl RuntimeSession {
         }
         push_diagnostics_event(self, &mut state, &uri, event.version, diagnostics);
         Ok(())
+    }
+
+    /// Match the reported name even after removal, and the real file for links.
+    /// Link resolution runs at most once per changed path in a queue generation.
+    fn diagnostic_owner_changed(
+        &self,
+        change: &remote_diagnostics::OwnershipChange,
+        key: &str,
+        published: Option<&Path>,
+    ) -> bool {
+        if change.uri.as_ref() == key {
+            return true;
+        }
+        let matches = |path: &Path| {
+            published.is_some_and(|real| {
+                same_diagnostic_file(real, path, lithe_platform::Platform::HOST)
+            })
+        };
+        if self
+            .workspace_diagnostic_target(&change.uri)
+            .is_some_and(|(name, path)| name == key || matches(&path))
+        {
+            return true;
+        }
+        published.is_some()
+            && change
+                .resolved
+                .get_or_init(|| resolved_file_of_uri(&change.uri))
+                .as_deref()
+                .is_some_and(matches)
     }
 
     /// The watcher and didOpen retain their original wire URIs. The withdrawal
@@ -566,7 +610,7 @@ impl RuntimeSession {
             };
             state.hover_cache.clear();
             if let Some(queue) = &mut state.remote_diagnostics {
-                queue.ownership_changed();
+                queue.ownership_changed(uri);
                 queue.edited(uri);
             }
             state.linked_document_paths.remove(uri);
