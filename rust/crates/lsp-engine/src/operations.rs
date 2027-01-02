@@ -631,6 +631,7 @@ impl RuntimeSession {
             })?;
             if admission != Admission::Send {
                 // Held and joined requests are written later, or never.
+                self.monitor_wakeup.wake();
                 return Ok(());
             }
             match register_plugin_server_request(

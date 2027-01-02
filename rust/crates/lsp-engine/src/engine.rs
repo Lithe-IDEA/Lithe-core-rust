@@ -272,6 +272,9 @@ impl LspEngine {
             event_signal: Condvar::new(),
             process: process.handle,
             active: AtomicBool::new(true),
+            monitor_wakeup: Wakeup::default(),
+            maintenance_wakeup: Wakeup::default(),
+            exit_expected: AtomicBool::new(false),
             stderr: SessionStderr::default(),
             relay: Arc::clone(&self.relay),
         });
@@ -300,7 +303,7 @@ impl LspEngine {
                 Some(core_error_detail(&error)),
                 None,
             );
-            session.active.store(false, Ordering::Release);
+            session.deactivate();
             session.kill_process();
             // No native identity has been published yet. Forget the session
             // only after disposal proves that its process tree has exited.
@@ -343,7 +346,7 @@ impl LspEngine {
                 Some(core_error_detail(&error)),
                 None,
             );
-            session.active.store(false, Ordering::Release);
+            session.deactivate();
             session.kill_process();
             // The native owner already holds this identity. Keep it until
             // destroy verifies disposal and returns a positive receipt.
@@ -381,7 +384,7 @@ impl LspEngine {
             ));
         }
         session.process.dispose(Duration::from_secs(2))?;
-        session.active.store(false, Ordering::Release);
+        session.deactivate();
         session.process.close_input();
         session.wait_stderr_reader(STDERR_FLUSH_GRACE);
         // A detached descendant can still hold either writer. Interrupt both

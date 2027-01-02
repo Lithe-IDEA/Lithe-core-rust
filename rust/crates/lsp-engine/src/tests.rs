@@ -614,6 +614,32 @@ fn structured_logging_warnings_keep_source_stage_and_code() {
 }
 
 #[test]
+fn an_idle_session_rarely_wakes_up() {
+    let harness = Harness::ready();
+    let before = harness.server.exit_checks();
+    thread::sleep(Duration::from_millis(600));
+    let checks = harness.server.exit_checks() - before;
+    // Load can only make this fewer. Looking every 10 ms would make about 60.
+    assert!(checks <= 10, "checked {checks} times");
+}
+
+#[test]
+fn a_request_with_a_short_deadline_expires_before_the_longest_pause() {
+    let harness = Harness::ready();
+    let session = harness.session();
+    let deadline = Instant::now() + Duration::from_millis(50);
+    session.lock_state().unwrap().apply_edit_requests.insert(
+        "apply-edit-short".into(),
+        PendingApplyEdit {
+            server_id: json!(7),
+            deadline,
+        },
+    );
+    let pause = session.monitor_pause();
+    assert!(pause <= Duration::from_millis(50), "{pause:?}");
+}
+
+#[test]
 fn lifecycle_catalog_identity_preserves_v1_event_without_extra_log() {
     for role in [
         SessionRole::LanguageServer,

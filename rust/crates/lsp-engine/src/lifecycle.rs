@@ -146,6 +146,8 @@ impl RuntimeSession {
         if let Some(shutdown_messages) = shutdown_messages {
             messages.extend(shutdown_messages);
             state.deadline_messages.extend(messages);
+            self.maintenance_wakeup.wake();
+            self.monitor_wakeup.wake();
             Ok(false)
         } else {
             state.client.pending_requests.clear();
@@ -302,7 +304,10 @@ impl RuntimeSession {
                 }
                 let _host = lithe_workspace::enter(output_session.workspace_host.clone());
                 match read {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        output_session.expect_exit();
+                        break;
+                    }
                     Ok(count) => {
                         match parse_server_messages(ParseServerMessagesRequest {
                             buffer: std::mem::take(&mut frame_buffer),
@@ -411,7 +416,7 @@ impl RuntimeSession {
                     break;
                 }
                 session.expire_deadlines();
-                thread::sleep(Duration::from_millis(MONITOR_INTERVAL_MS));
+                session.monitor_wakeup.wait(session.monitor_pause());
             }
         });
     }
@@ -424,28 +429,87 @@ impl RuntimeSession {
         let session = self.clone();
         thread::spawn(move || {
             while session.active.load(Ordering::Acquire) {
-                session.pump_outbound_maintenance();
-                thread::sleep(Duration::from_millis(MONITOR_INTERVAL_MS));
+                let pause = if session.pump_outbound_maintenance() {
+                    IDLE_MAINTENANCE_INTERVAL
+                } else {
+                    EXIT_POLL_INTERVAL
+                };
+                session.maintenance_wakeup.wait(pause);
             }
         });
     }
 
-    fn pump_outbound_maintenance(&self) {
+    /// Ends the session's threads, which hold it until they notice.
+    pub(crate) fn deactivate(&self) {
+        self.active.store(false, Ordering::Release);
+        self.monitor_wakeup.wake();
+        self.maintenance_wakeup.wake();
+    }
+
+    /// Has the monitor look for the exit of a process that is ending. The exit can only be
+    /// observed shortly after the output closes or the process is told to end.
+    fn expect_exit(&self) {
+        self.exit_expected.store(true, Ordering::Release);
+        self.monitor_wakeup.wake();
+    }
+
+    /// How long the monitor may sleep: until the next deadline of this session. The longest
+    /// pause bounds how late it notices what does not wake it, such as an exit that leaves the
+    /// output open in a descendant, or the deadline of a relayed call.
+    pub(crate) fn monitor_pause(&self) -> Duration {
+        if self.exit_expected.load(Ordering::Acquire) {
+            return EXIT_POLL_INTERVAL;
+        }
+        let Ok(state) = self.lock_state() else {
+            return EXIT_POLL_INTERVAL;
+        };
+        let requests = state
+            .pending
+            .values()
+            .filter_map(|pending| pending.deadline);
+        let edits = state.apply_edit_requests.values().map(|edit| edit.deadline);
+        let held = state
+            .plugin_server
+            .as_ref()
+            .and_then(|server| server.next_held_deadline());
+        [
+            state.initialize_deadline,
+            state.shutdown_deadline,
+            state.maintenance_write_deadline,
+            state.relay_write_deadline,
+            held,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(requests)
+        .chain(edits)
+        .min()
+        .map_or(IDLE_MONITOR_INTERVAL, |deadline| {
+            // A deadline handled by another thread may have passed already.
+            deadline
+                .saturating_duration_since(Instant::now())
+                .clamp(EXIT_POLL_INTERVAL, IDLE_MONITOR_INTERVAL)
+        })
+    }
+
+    /// Sends the queued messages. Returns false when it has to try again soon because another
+    /// thread is writing.
+    fn pump_outbound_maintenance(&self) -> bool {
         if !self
             .lock_state()
             .is_ok_and(|state| !state.deadline_messages.is_empty())
         {
-            return;
+            return true;
         }
         let Ok(outbound_order) = self.outbound_order.try_lock() else {
-            return;
+            return false;
         };
         let Ok(mut state) = self.lock_state() else {
-            return;
+            return false;
         };
         let messages = std::mem::take(&mut state.deadline_messages);
         if messages.is_empty() {
-            return;
+            return true;
         }
         state.maintenance_write_deadline = Some(Instant::now() + state.request_timeout);
         drop(state);
@@ -455,6 +519,7 @@ impl RuntimeSession {
         if let Ok(mut state) = self.lock_state() {
             state.maintenance_write_deadline = None;
         }
+        true
     }
 
     fn expire_deadlines(&self) {
@@ -468,6 +533,7 @@ impl RuntimeSession {
         let mut shutdown_timeout = false;
         let mut maintenance_write_timeout = false;
         let mut relay_write_timeout = false;
+        let mut has_messages = false;
         if let Ok(mut state) = self.lock_state() {
             maintenance_write_timeout = state
                 .maintenance_write_deadline
@@ -544,6 +610,7 @@ impl RuntimeSession {
             }
             let expired_edits = expire_apply_edits(self, &mut state, now);
             state.deadline_messages.extend(expired_edits);
+            has_messages = !state.deadline_messages.is_empty();
             let held_expired = state
                 .plugin_server
                 .as_ref()
@@ -593,6 +660,9 @@ impl RuntimeSession {
                 );
             }
         }
+        if has_messages {
+            self.maintenance_wakeup.wake();
+        }
         if maintenance_write_timeout {
             self.fail_unless_stopping(
                 "transportFailed",
@@ -629,7 +699,7 @@ impl RuntimeSession {
     }
 
     fn handle_process_exit(&self, exit_code: Option<i32>) {
-        self.active.store(false, Ordering::Release);
+        self.deactivate();
         self.process.close_input();
         if let Ok(mut state) = self.lock_state() {
             let was_stopping = state.lifecycle == LspLifecycleState::Stopping;
@@ -876,6 +946,8 @@ impl RuntimeSession {
         _outbound_order: &MutexGuard<'_, ()>,
         messages: Vec<String>,
     ) -> Result<(), CoreError> {
+        // A request is registered with its deadline before it is sent.
+        self.monitor_wakeup.wake();
         for message in messages {
             let message = match &self.workspace_host {
                 Some(host) => {
@@ -891,6 +963,7 @@ impl RuntimeSession {
 
     pub(crate) fn kill_process(&self) {
         self.process.terminate();
+        self.expect_exit();
         if let Some(error) = self.process.take_termination_failure() {
             // The session owns process recovery; WARN reports cleanup degradation.
             // Reuse the role routing and runtime envelope without adding a v1 log row.

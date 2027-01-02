@@ -159,6 +159,12 @@ pub(crate) struct RuntimeSession {
     pub(crate) event_signal: Condvar,
     pub(crate) process: Arc<dyn LspProcessHandle>,
     pub(crate) active: AtomicBool,
+    /// Ends the monitor's wait when a deadline may have moved closer.
+    pub(crate) monitor_wakeup: Wakeup,
+    /// Ends the outbound worker's wait when it has messages to send.
+    pub(crate) maintenance_wakeup: Wakeup,
+    /// The process was told to end or closed its output, so its exit is about to be seen.
+    pub(crate) exit_expected: AtomicBool,
     /// The reader and destroy share framing state. Acquire before session
     /// state, and release before blocking on the pipe. None seals the stream.
     pub(super) stderr: SessionStderr,

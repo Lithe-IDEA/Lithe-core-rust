@@ -290,6 +290,7 @@ pub(crate) fn forward_apply_edit_locked(
             deadline: Instant::now() + state.request_timeout,
         },
     );
+    session.monitor_wakeup.wake();
     fields.insert("applyEditId".to_string(), json!(apply_edit_id));
     push_workspace_apply_edit_event(session, state, "workspaceApplyEdit", request);
     Ok(Vec::new())

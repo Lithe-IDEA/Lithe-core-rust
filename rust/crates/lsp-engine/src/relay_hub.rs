@@ -724,6 +724,7 @@ impl RuntimeSession {
         if let Ok(mut state) = self.lock_state() {
             state.relay_write_deadline = Some(Instant::now() + state.request_timeout);
         }
+        self.monitor_wakeup.wake();
         let result = write();
         if let Ok(mut state) = self.lock_state() {
             state.relay_write_deadline = None;

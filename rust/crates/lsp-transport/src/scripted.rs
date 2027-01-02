@@ -11,7 +11,7 @@ use crate::process::{LspProcessHandle, LspProcessLauncher, LspProcessSpec, LspPr
 use lithe_protocol::{CoreError, ErrorCode};
 use serde_json::Value;
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,8 @@ struct ScriptedShared {
     ready: Condvar,
     /// `Some` once the process has exited, mirroring `exit_status`.
     exit: Mutex<Option<Option<i32>>>,
+    /// How often the engine asked whether the process has exited.
+    exit_checks: AtomicUsize,
     input_closed: AtomicBool,
     /// Set when the test wants writes to fail, standing in for a broken pipe.
     input_broken: AtomicBool,
@@ -71,6 +73,7 @@ impl ScriptedServer {
                 exit: Mutex::new(None),
                 input_closed: AtomicBool::new(false),
                 input_broken: AtomicBool::new(false),
+                exit_checks: AtomicUsize::new(0),
                 cleanup_blocked: AtomicBool::new(false),
                 input_pause: Mutex::new(ScriptedInputPause::default()),
                 input_pause_changed: Condvar::new(),
@@ -243,6 +246,11 @@ impl ScriptedServer {
         self.shared.ready.notify_all();
     }
 
+    /// How often the engine has asked whether the process has exited.
+    pub fn exit_checks(&self) -> usize {
+        self.shared.exit_checks.load(Ordering::Relaxed)
+    }
+
     /// True once the engine closed the server's stdin.
     pub fn input_was_closed(&self) -> bool {
         self.shared.input_closed.load(Ordering::Acquire)
@@ -404,6 +412,7 @@ impl LspProcessHandle for ScriptedProcess {
     }
 
     fn exit_status(&self) -> Option<Option<i32>> {
+        self.shared.exit_checks.fetch_add(1, Ordering::Relaxed);
         *self.shared.exit.lock().unwrap()
     }
 
