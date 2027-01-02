@@ -9707,6 +9707,7 @@ Shared examples: `rust/fixtures/editor/markdown-stats-v1.json`.
 {
   "headings": [{ "level": 1, "text": "Title", "blockIndex": 0, "start": 0, "line": 1 }],
   "blockCount": 4,
+  "windowed": false,
   "numbering": true,
   "query": "",
   "tocCollapsed": [],
@@ -9715,7 +9716,7 @@ Shared examples: `rust/fixtures/editor/markdown-stats-v1.json`.
 }
 ```
 
-and returns `{ "nodes": [...], "visibleRows": [...], "matchCount": 0, "hiddenBlocks": [...], "unfoldKeys": [...] }`.
+and returns `{ "nodes": [...], "visibleRows": [...], "matchCount": 0, "hiddenBlocks": [...], "unfoldKeys": [...] }`. Each node's `key` is a fixed-width 35-byte digest (`k1:<32 hex>` chained from parent key, level, sibling occurrence and text digest when `windowed` is false; `w1:<32 hex>` anchored to the 1-based file-absolute `line`, level, same-line occurrence and text digest when `windowed` is true).
 
 - The maximum block count is 4,194,304, enough for one block per byte in the largest desktop preview window. A missing or zero count is inferred from the highest heading index. A larger count or an index outside the block range returns `invalid_request` with detail `invalid_toc_block_range`.
 - Headings nest under the nearest preceding heading of a lower level; skipped levels nest once and compact hierarchical numbering (`1`, `1.1`, `1.1.1`) without zero placeholders.

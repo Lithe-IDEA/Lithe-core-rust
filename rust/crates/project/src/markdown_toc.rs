@@ -8,6 +8,7 @@
 
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 /// One parsed Markdown heading in document reading order.
@@ -38,6 +39,11 @@ pub struct MarkdownTocRequest {
     /// Total number of blocks in the parsed document, bounding the final section.
     #[serde(default)]
     pub block_count: usize,
+    /// True when `headings` represent a moving window of a larger file; keys use
+    /// file-absolute `line` rather than window-local ancestor paths so shifts do not
+    /// collide or transfer fold state between duplicate headings.
+    #[serde(default)]
+    pub windowed: bool,
     /// Whether hierarchical numbering is shown and searchable in the TOC.
     #[serde(default)]
     pub numbering: bool,
@@ -143,7 +149,8 @@ pub fn project_toc(request: MarkdownTocRequest) -> Result<MarkdownTocResponse, C
     let mut nodes: Vec<MarkdownTocNode> = Vec::with_capacity(request.headings.len());
     let mut stack: Vec<(u8, usize)> = Vec::new();
     let mut sibling_counts: HashMap<Option<usize>, usize> = HashMap::new();
-    let mut seen_keys: HashMap<(Option<usize>, u8, String), usize> = HashMap::new();
+    let mut seen_doc_keys: HashMap<(Option<usize>, u8, [u8; 32]), usize> = HashMap::new();
+    let mut seen_win_keys: HashMap<(usize, u8, [u8; 32]), usize> = HashMap::new();
 
     let max_block = request
         .headings
@@ -185,15 +192,28 @@ pub fn project_toc(request: MarkdownTocRequest) -> Result<MarkdownTocResponse, C
             None => sibling_pos.to_string(),
         };
 
-        let occurrence = {
-            let entry = seen_keys.entry((parent, level, text.clone())).or_insert(0);
-            let current = *entry;
-            *entry += 1;
-            current
-        };
-        let key = match parent {
-            Some(parent_idx) => format!("{}\n{level}:{text}#{occurrence}", nodes[parent_idx].key),
-            None => format!("{level}:{text}#{occurrence}"),
+        let text_digest = sha256_bytes(text.as_bytes());
+        let key = if request.windowed {
+            let occurrence = {
+                let entry = seen_win_keys
+                    .entry((heading.line, level, text_digest))
+                    .or_insert(0);
+                let current = *entry;
+                *entry += 1;
+                current
+            };
+            bounded_windowed_key(heading.line, level, occurrence, &text_digest)
+        } else {
+            let occurrence = {
+                let entry = seen_doc_keys
+                    .entry((parent, level, text_digest))
+                    .or_insert(0);
+                let current = *entry;
+                *entry += 1;
+                current
+            };
+            let parent_key = parent.map_or("", |parent_idx| nodes[parent_idx].key.as_str());
+            bounded_doc_key(parent_key, level, occurrence, &text_digest)
         };
 
         let index = nodes.len();
@@ -237,6 +257,65 @@ pub fn project_toc(request: MarkdownTocRequest) -> Result<MarkdownTocResponse, C
         hidden_blocks,
         unfold_keys,
     })
+}
+
+fn sha256_bytes(input: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(input);
+    hasher.finalize().into()
+}
+
+// Fixed-width 128-bit structural key derived from the parent's bounded key,
+// heading level, duplicate ordinal, and normalized text digest so deeply nested
+// children under a long heading never amplify memory quadratically.
+fn bounded_doc_key(
+    parent_key: &str,
+    level: u8,
+    occurrence: usize,
+    text_digest: &[u8; 32],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"doc\0");
+    hasher.update(parent_key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(level.to_string().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(occurrence.to_string().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(text_digest);
+    format_bounded_key("k1:", hasher.finalize().as_slice())
+}
+
+// Windowed key anchored to the file-absolute 1-based line so identical headings
+// in different windows do not collide and headings keep their key if an ancestor
+// scrolls out of the current window.
+fn bounded_windowed_key(
+    line: usize,
+    level: u8,
+    occurrence: usize,
+    text_digest: &[u8; 32],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"win\0");
+    hasher.update(line.to_string().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(level.to_string().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(occurrence.to_string().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(text_digest);
+    format_bounded_key("w1:", hasher.finalize().as_slice())
+}
+
+fn format_bounded_key(prefix: &str, digest: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(prefix.len() + 32);
+    out.push_str(prefix);
+    for &b in &digest[..16] {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn collapse_whitespace(raw: &str) -> String {
@@ -402,6 +481,42 @@ mod tests {
 
     #[test]
     fn toc_collapse_and_body_fold_states_stay_independent() {
+        let base = project_toc(MarkdownTocRequest {
+            headings: vec![
+                MarkdownTocHeadingInput {
+                    level: 1,
+                    text: "Guide".into(),
+                    block_index: 0,
+                    start: 0,
+                    line: 1,
+                },
+                MarkdownTocHeadingInput {
+                    level: 2,
+                    text: "Install".into(),
+                    block_index: 2,
+                    start: 20,
+                    line: 4,
+                },
+                MarkdownTocHeadingInput {
+                    level: 2,
+                    text: "Usage".into(),
+                    block_index: 5,
+                    start: 60,
+                    line: 9,
+                },
+            ],
+            block_count: 7,
+            windowed: false,
+            numbering: true,
+            query: String::new(),
+            toc_collapsed: Vec::new(),
+            body_folded: Vec::new(),
+            jump_index: None,
+        })
+        .expect("valid nested headings");
+        let guide_key = base.nodes[0].key.clone();
+        let install_key = base.nodes[1].key.clone();
+
         let response = project_toc(MarkdownTocRequest {
             headings: vec![
                 MarkdownTocHeadingInput {
@@ -427,10 +542,11 @@ mod tests {
                 },
             ],
             block_count: 7,
+            windowed: false,
             numbering: true,
             query: String::new(),
-            toc_collapsed: vec!["1:Guide#0".into()],
-            body_folded: vec!["1:Guide#0\n2:Install#0".into()],
+            toc_collapsed: vec![guide_key],
+            body_folded: vec![install_key.clone()],
             jump_index: Some(1),
         })
         .expect("valid nested headings");
@@ -439,6 +555,113 @@ mod tests {
         assert!(response.visible_rows[0].toc_collapsed);
         assert!(!response.visible_rows[0].body_folded);
         assert_eq!(response.hidden_blocks, vec![3, 4]);
-        assert_eq!(response.unfold_keys, vec!["1:Guide#0\n2:Install#0"]);
+        assert_eq!(response.unfold_keys, vec![install_key]);
+    }
+
+    #[test]
+    fn long_parent_heading_with_many_children_keeps_key_memory_bounded() {
+        let mut headings = Vec::with_capacity(8193);
+        headings.push(MarkdownTocHeadingInput {
+            level: 1,
+            text: "A".repeat(128 * 1024),
+            block_index: 0,
+            start: 0,
+            line: 1,
+        });
+        for i in 0..8192 {
+            headings.push(MarkdownTocHeadingInput {
+                level: 2,
+                text: format!("Child {i}"),
+                block_index: i + 1,
+                start: (i + 1) * 16,
+                line: i + 2,
+            });
+        }
+        let response = project_toc(MarkdownTocRequest {
+            headings,
+            block_count: 8200,
+            windowed: false,
+            numbering: true,
+            query: String::new(),
+            toc_collapsed: Vec::new(),
+            body_folded: Vec::new(),
+            jump_index: None,
+        })
+        .expect("large heading tree should succeed");
+
+        assert_eq!(response.nodes.len(), 8193);
+        let mut total_key_bytes = 0usize;
+        let mut unique = std::collections::HashSet::with_capacity(response.nodes.len());
+        for node in &response.nodes {
+            assert_eq!(node.key.len(), 35, "bounded key must stay fixed width");
+            assert!(node.key.starts_with("k1:"));
+            total_key_bytes += node.key.len();
+            assert!(unique.insert(node.key.as_str()), "keys must stay unique");
+        }
+        // Without bounded keys, 8192 children copying a 128 KiB parent would exceed 1 GiB.
+        assert!(
+            total_key_bytes < 512 * 1024,
+            "total key bytes {total_key_bytes} exceeded 512 KiB bound"
+        );
+    }
+
+    #[test]
+    fn windowed_keys_use_file_line_and_survive_parent_leaving_window() {
+        let win1 = project_toc(MarkdownTocRequest {
+            headings: vec![
+                MarkdownTocHeadingInput {
+                    level: 1,
+                    text: "Part".into(),
+                    block_index: 0,
+                    start: 0,
+                    line: 10,
+                },
+                MarkdownTocHeadingInput {
+                    level: 2,
+                    text: "Notes".into(),
+                    block_index: 2,
+                    start: 20,
+                    line: 500,
+                },
+            ],
+            block_count: 4,
+            windowed: true,
+            numbering: false,
+            query: String::new(),
+            toc_collapsed: Vec::new(),
+            body_folded: Vec::new(),
+            jump_index: None,
+        })
+        .expect("window 1 should project");
+        let win2 = project_toc(MarkdownTocRequest {
+            headings: vec![
+                MarkdownTocHeadingInput {
+                    level: 2,
+                    text: "Notes".into(),
+                    block_index: 0,
+                    start: 0,
+                    line: 500,
+                },
+                MarkdownTocHeadingInput {
+                    level: 2,
+                    text: "Notes".into(),
+                    block_index: 2,
+                    start: 40,
+                    line: 25000,
+                },
+            ],
+            block_count: 4,
+            windowed: true,
+            numbering: false,
+            query: String::new(),
+            toc_collapsed: Vec::new(),
+            body_folded: Vec::new(),
+            jump_index: None,
+        })
+        .expect("window 2 should project");
+
+        assert!(win1.nodes[1].key.starts_with("w1:"));
+        assert_eq!(win1.nodes[1].key, win2.nodes[0].key);
+        assert_ne!(win2.nodes[0].key, win2.nodes[1].key);
     }
 }
