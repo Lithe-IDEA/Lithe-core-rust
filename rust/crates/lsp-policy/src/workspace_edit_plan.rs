@@ -13,6 +13,7 @@ use lithe_document_uri::{native_path, DocumentPathPlatform};
 use lithe_protocol::{CoreError, ErrorCode};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -36,8 +37,6 @@ struct Request {
 }
 
 struct Target {
-    /// Comparable URI identity used to merge keys naming one file.
-    identity: String,
     path: String,
     relative_path: String,
     open_document: bool,
@@ -70,7 +69,15 @@ pub fn plan_command(payload: Value) -> Result<Value, CoreError> {
     let reject = |code: &str, path: &str| {
         Ok(json!({"rejection": {"code": code, "path": path}, "targets": []}))
     };
+    // A rename can name thousands of files, so each open document is resolved once and a target is
+    // found by its comparable identity.
+    let open_identities: Vec<_> = request
+        .open_documents
+        .iter()
+        .map(|document| comparable(&document.path, request.platform))
+        .collect();
     let mut targets: Vec<Target> = Vec::new();
+    let mut target_indices: HashMap<String, usize> = HashMap::new();
     // serde_json maps iterate in key order, which keeps rejection and merge
     // order deterministic for the same edit.
     for (key, edits) in &request.changes {
@@ -82,8 +89,8 @@ pub fn plan_command(payload: Value) -> Result<Value, CoreError> {
         };
         let identity = comparable(&path, request.platform)?;
         let mut open = None;
-        for document in &request.open_documents {
-            if comparable(&document.path, request.platform)? == identity {
+        for (document, resolved) in request.open_documents.iter().zip(&open_identities) {
+            if *resolved.as_ref().map_err(Clone::clone)? == identity {
                 open = Some(document);
                 break;
             }
@@ -92,15 +99,12 @@ pub fn plan_command(payload: Value) -> Result<Value, CoreError> {
             return reject("readOnlyDocument", &path);
         }
         let edits = edits.as_array().cloned().unwrap_or_default();
-        if let Some(existing) = targets
-            .iter_mut()
-            .find(|target| target.identity == identity)
-        {
-            existing.edits.extend(edits);
+        if let Some(&existing) = target_indices.get(&identity) {
+            targets[existing].edits.extend(edits);
             continue;
         }
+        target_indices.insert(identity, targets.len());
         targets.push(Target {
-            identity,
             path: open.map_or(path, |document| document.path.clone()),
             relative_path,
             open_document: open.is_some(),
@@ -120,4 +124,44 @@ pub fn plan_command(payload: Value) -> Result<Value, CoreError> {
             "edits": target.edits,
         })).collect::<Vec<_>>(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_of_one_file_merge_and_open_documents_keep_their_own_path() {
+        let plan = plan_command(json!({
+            "platform": "posix",
+            "workspaceRoot": "/work",
+            "changes": {
+                "/work/a.txt": [1],
+                "/work/open.txt": [2],
+                "/work/z.txt": [],
+                "file:///work/a.txt": [3],
+            },
+            "openDocuments": [{"path": "/work/other.txt"}, {"path": "/work/open.txt"}],
+        }))
+        .unwrap();
+        assert_eq!(
+            plan,
+            json!({"rejection": null, "targets": [
+                {"path": "/work/a.txt", "relativePath": "a.txt", "effect": "writeFile", "edits": [1, 3]},
+                {"path": "/work/open.txt", "relativePath": "open.txt", "effect": "updateDocument", "edits": [2]},
+            ]})
+        );
+    }
+
+    #[test]
+    fn a_read_only_open_document_rejects_the_edit() {
+        let plan = plan_command(json!({
+            "platform": "posix",
+            "workspaceRoot": "/work",
+            "changes": {"/work/open.txt": [1]},
+            "openDocuments": [{"path": "/work/open.txt", "isReadOnly": true}],
+        }))
+        .unwrap();
+        assert_eq!(plan["rejection"]["code"], "readOnlyDocument");
+    }
 }
