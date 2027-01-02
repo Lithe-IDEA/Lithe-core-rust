@@ -19,11 +19,11 @@
       },
       "expected": {
         "nodes": [
-          { "index": 0, "key": "1:Overview#0", "level": 1, "text": "Overview", "number": "1", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 0, "sectionEndBlock": 10, "foldable": true, "start": 0, "line": 1 },
-          { "index": 1, "key": "1:Overview#0\n3:Quick Start#0", "level": 3, "text": "Quick Start", "number": "1.1", "depth": 1, "parent": 0, "hasChildren": true, "blockIndex": 2, "sectionEndBlock": 6, "foldable": true, "start": 20, "line": 4 },
-          { "index": 2, "key": "1:Overview#0\n3:Quick Start#0\n4:Install#0", "level": 4, "text": "Install", "number": "1.1.1", "depth": 2, "parent": 1, "hasChildren": false, "blockIndex": 4, "sectionEndBlock": 6, "foldable": true, "start": 50, "line": 8 },
-          { "index": 3, "key": "1:Overview#0\n2:Advanced#0", "level": 2, "text": "Advanced", "number": "1.2", "depth": 1, "parent": 0, "hasChildren": true, "blockIndex": 6, "sectionEndBlock": 10, "foldable": true, "start": 90, "line": 12 },
-          { "index": 4, "key": "1:Overview#0\n2:Advanced#0\n3:Install#0", "level": 3, "text": "Install", "number": "1.2.1", "depth": 2, "parent": 3, "hasChildren": false, "blockIndex": 8, "sectionEndBlock": 10, "foldable": true, "start": 120, "line": 16 }
+          { "index": 0, "key": "k1:fdda1e50a39a0083507e4e18c59607a2", "level": 1, "text": "Overview", "number": "1", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 0, "sectionEndBlock": 10, "foldable": true, "start": 0, "line": 1 },
+          { "index": 1, "key": "k1:2a1f141fd919cee9f58a37f5d09ac1f1", "level": 3, "text": "Quick Start", "number": "1.1", "depth": 1, "parent": 0, "hasChildren": true, "blockIndex": 2, "sectionEndBlock": 6, "foldable": true, "start": 20, "line": 4 },
+          { "index": 2, "key": "k1:d67417f17922cd3a40755e04469ca87d", "level": 4, "text": "Install", "number": "1.1.1", "depth": 2, "parent": 1, "hasChildren": false, "blockIndex": 4, "sectionEndBlock": 6, "foldable": true, "start": 50, "line": 8 },
+          { "index": 3, "key": "k1:a636c494dcbe17774acfc255da772c71", "level": 2, "text": "Advanced", "number": "1.2", "depth": 1, "parent": 0, "hasChildren": true, "blockIndex": 6, "sectionEndBlock": 10, "foldable": true, "start": 90, "line": 12 },
+          { "index": 4, "key": "k1:b9016ab8010bb551919ca97a71c50f05", "level": 3, "text": "Install", "number": "1.2.1", "depth": 2, "parent": 3, "hasChildren": false, "blockIndex": 8, "sectionEndBlock": 10, "foldable": true, "start": 120, "line": 16 }
         ],
         "visibleRows": [
           { "index": 0, "directMatch": true, "tocCollapsed": false, "bodyFolded": false },
@@ -49,16 +49,16 @@
         "blockCount": 7,
         "numbering": true,
         "query": "安装",
-        "tocCollapsed": ["2:安装#0"],
-        "bodyFolded": ["2:安装#1"],
+        "tocCollapsed": ["k1:e412f9e75b7daa0abf09913ec843de56"],
+        "bodyFolded": ["k1:2078381d894ac5118ad6135b7203becc"],
         "jumpIndex": 3
       },
       "expected": {
         "nodes": [
-          { "index": 0, "key": "2:安装#0", "level": 2, "text": "安装", "number": "1", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 0, "sectionEndBlock": 4, "foldable": true, "start": 0, "line": 1 },
-          { "index": 1, "key": "2:安装#0\n3:macOS#0", "level": 3, "text": "macOS", "number": "1.1", "depth": 1, "parent": 0, "hasChildren": false, "blockIndex": 2, "sectionEndBlock": 4, "foldable": true, "start": 20, "line": 4 },
-          { "index": 2, "key": "2:安装#1", "level": 2, "text": "安装", "number": "2", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 4, "sectionEndBlock": 7, "foldable": true, "start": 40, "line": 8 },
-          { "index": 3, "key": "2:安装#1\n3:Windows#0", "level": 3, "text": "Windows", "number": "2.1", "depth": 1, "parent": 2, "hasChildren": false, "blockIndex": 5, "sectionEndBlock": 7, "foldable": true, "start": 60, "line": 10 }
+          { "index": 0, "key": "k1:e412f9e75b7daa0abf09913ec843de56", "level": 2, "text": "安装", "number": "1", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 0, "sectionEndBlock": 4, "foldable": true, "start": 0, "line": 1 },
+          { "index": 1, "key": "k1:bac32b5f934b2a27bf4acbc8e148598c", "level": 3, "text": "macOS", "number": "1.1", "depth": 1, "parent": 0, "hasChildren": false, "blockIndex": 2, "sectionEndBlock": 4, "foldable": true, "start": 20, "line": 4 },
+          { "index": 2, "key": "k1:2078381d894ac5118ad6135b7203becc", "level": 2, "text": "安装", "number": "2", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 4, "sectionEndBlock": 7, "foldable": true, "start": 40, "line": 8 },
+          { "index": 3, "key": "k1:c5c3d33b106d9f4c641e8fa3b8c9e762", "level": 3, "text": "Windows", "number": "2.1", "depth": 1, "parent": 2, "hasChildren": false, "blockIndex": 5, "sectionEndBlock": 7, "foldable": true, "start": 60, "line": 10 }
         ],
         "visibleRows": [
           { "index": 0, "directMatch": true, "tocCollapsed": false, "bodyFolded": false },
@@ -66,7 +66,7 @@
         ],
         "matchCount": 2,
         "hiddenBlocks": [5, 6],
-        "unfoldKeys": ["2:安装#1"]
+        "unfoldKeys": ["k1:2078381d894ac5118ad6135b7203becc"]
       }
     },
     {
@@ -80,15 +80,15 @@
         "blockCount": 4,
         "numbering": true,
         "query": "1.1.1",
-        "tocCollapsed": ["1:Guide#0"],
-        "bodyFolded": ["1:Guide#0", "1:Guide#0\n2:Setup#0\n3:Tokens#0"],
+        "tocCollapsed": ["k1:86084640ff5f28b00f9f2fdcb936dd42"],
+        "bodyFolded": ["k1:86084640ff5f28b00f9f2fdcb936dd42", "k1:23f38dceb2f48c1a2f5d6688406dd15b"],
         "jumpIndex": 2
       },
       "expected": {
         "nodes": [
-          { "index": 0, "key": "1:Guide#0", "level": 1, "text": "Guide", "number": "1", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 0, "sectionEndBlock": 4, "foldable": true, "start": 0, "line": 1 },
-          { "index": 1, "key": "1:Guide#0\n2:Setup#0", "level": 2, "text": "Setup", "number": "1.1", "depth": 1, "parent": 0, "hasChildren": true, "blockIndex": 1, "sectionEndBlock": 4, "foldable": true, "start": 10, "line": 2 },
-          { "index": 2, "key": "1:Guide#0\n2:Setup#0\n3:Tokens#0", "level": 3, "text": "Tokens", "number": "1.1.1", "depth": 2, "parent": 1, "hasChildren": false, "blockIndex": 2, "sectionEndBlock": 4, "foldable": true, "start": 20, "line": 3 }
+          { "index": 0, "key": "k1:86084640ff5f28b00f9f2fdcb936dd42", "level": 1, "text": "Guide", "number": "1", "depth": 0, "parent": null, "hasChildren": true, "blockIndex": 0, "sectionEndBlock": 4, "foldable": true, "start": 0, "line": 1 },
+          { "index": 1, "key": "k1:4e8a43a0f76c5833d1a99b590b4626b5", "level": 2, "text": "Setup", "number": "1.1", "depth": 1, "parent": 0, "hasChildren": true, "blockIndex": 1, "sectionEndBlock": 4, "foldable": true, "start": 10, "line": 2 },
+          { "index": 2, "key": "k1:23f38dceb2f48c1a2f5d6688406dd15b", "level": 3, "text": "Tokens", "number": "1.1.1", "depth": 2, "parent": 1, "hasChildren": false, "blockIndex": 2, "sectionEndBlock": 4, "foldable": true, "start": 20, "line": 3 }
         ],
         "visibleRows": [
           { "index": 0, "directMatch": false, "tocCollapsed": false, "bodyFolded": true },
@@ -97,7 +97,7 @@
         ],
         "matchCount": 1,
         "hiddenBlocks": [1, 2, 3],
-        "unfoldKeys": ["1:Guide#0", "1:Guide#0\n2:Setup#0\n3:Tokens#0"]
+        "unfoldKeys": ["k1:86084640ff5f28b00f9f2fdcb936dd42", "k1:23f38dceb2f48c1a2f5d6688406dd15b"]
       }
     },
     {
@@ -129,13 +129,13 @@
         "numbering": false,
         "query": "",
         "tocCollapsed": [],
-        "bodyFolded": ["2:Empty#0"],
+        "bodyFolded": ["k1:ff586f0ecd91041479440f909cf172de"],
         "jumpIndex": 0
       },
       "expected": {
         "nodes": [
-          { "index": 0, "key": "2:Empty#0", "level": 2, "text": "Empty", "number": "1", "depth": 0, "parent": null, "hasChildren": false, "blockIndex": 0, "sectionEndBlock": 1, "foldable": false, "start": 0, "line": 1 },
-          { "index": 1, "key": "2:With Body#0", "level": 2, "text": "With Body", "number": "2", "depth": 0, "parent": null, "hasChildren": false, "blockIndex": 1, "sectionEndBlock": 3, "foldable": true, "start": 10, "line": 2 }
+          { "index": 0, "key": "k1:ff586f0ecd91041479440f909cf172de", "level": 2, "text": "Empty", "number": "1", "depth": 0, "parent": null, "hasChildren": false, "blockIndex": 0, "sectionEndBlock": 1, "foldable": false, "start": 0, "line": 1 },
+          { "index": 1, "key": "k1:5c74bbe363d68634c605d0bb7559ed30", "level": 2, "text": "With Body", "number": "2", "depth": 0, "parent": null, "hasChildren": false, "blockIndex": 1, "sectionEndBlock": 3, "foldable": true, "start": 10, "line": 2 }
         ],
         "visibleRows": [
           { "index": 0, "directMatch": true, "tocCollapsed": false, "bodyFolded": false },
@@ -144,6 +144,35 @@
         "matchCount": 0,
         "hiddenBlocks": [],
         "unfoldKeys": []
+      }
+    },
+    {
+      "name": "windowed headings anchor keys to file-absolute lines",
+      "request": {
+        "headings": [
+          { "level": 2, "text": "Notes", "blockIndex": 0, "start": 0, "line": 500 },
+          { "level": 2, "text": "Notes", "blockIndex": 2, "start": 40, "line": 25000 }
+        ],
+        "blockCount": 4,
+        "windowed": true,
+        "numbering": false,
+        "query": "",
+        "tocCollapsed": [],
+        "bodyFolded": ["w1:9db89861b7422e81f359f779b61f62ed"],
+        "jumpIndex": 0
+      },
+      "expected": {
+        "nodes": [
+          { "index": 0, "key": "w1:9db89861b7422e81f359f779b61f62ed", "level": 2, "text": "Notes", "number": "1", "depth": 0, "parent": null, "hasChildren": false, "blockIndex": 0, "sectionEndBlock": 2, "foldable": true, "start": 0, "line": 500 },
+          { "index": 1, "key": "w1:3066bbed7d3d2e8842fec080e9c5e3aa", "level": 2, "text": "Notes", "number": "2", "depth": 0, "parent": null, "hasChildren": false, "blockIndex": 2, "sectionEndBlock": 4, "foldable": true, "start": 40, "line": 25000 }
+        ],
+        "visibleRows": [
+          { "index": 0, "directMatch": true, "tocCollapsed": false, "bodyFolded": true },
+          { "index": 1, "directMatch": true, "tocCollapsed": false, "bodyFolded": false }
+        ],
+        "matchCount": 0,
+        "hiddenBlocks": [1],
+        "unfoldKeys": ["w1:9db89861b7422e81f359f779b61f62ed"]
       }
     }
   ]
