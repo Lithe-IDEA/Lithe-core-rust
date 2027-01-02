@@ -133,16 +133,20 @@ impl FileType {
     }
 }
 
-fn native_metadata(metadata: std::fs::Metadata) -> Metadata {
-    let kind = if metadata.is_dir() {
+fn native_kind(file_type: std::fs::FileType) -> methods::FileKind {
+    if file_type.is_dir() {
         methods::FileKind::Directory
-    } else if metadata.is_file() {
+    } else if file_type.is_file() {
         methods::FileKind::File
-    } else if metadata.is_symlink() {
+    } else if file_type.is_symlink() {
         methods::FileKind::Symlink
     } else {
         methods::FileKind::Other
-    };
+    }
+}
+
+fn native_metadata(metadata: std::fs::Metadata) -> Metadata {
+    let kind = native_kind(metadata.file_type());
     // A Windows file stores no mode; Git snapshots then compare zero.
     let mode = lithe_platform::fs::unix_mode(&metadata).unwrap_or(0);
     Metadata {
@@ -598,6 +602,7 @@ pub fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
 }
 
 /// Directory entry preserving the client's workspace path identity.
+#[derive(Clone)]
 pub struct DirEntry {
     path: PathBuf,
     kind: methods::FileKind,
@@ -657,10 +662,11 @@ pub fn read_dir(
         None => Ok(std::fs::read_dir(path_value)?
             .map(|entry| {
                 let entry = entry?;
-                let metadata = native_metadata(std::fs::symlink_metadata(entry.path())?);
+                // The system lists the type with the name. Asking for the metadata of each
+                // entry instead takes most of the time of listing a folder.
                 Ok(DirEntry {
                     path: entry.path(),
-                    kind: metadata.kind,
+                    kind: native_kind(entry.file_type()?),
                 })
             })
             .collect::<Vec<_>>()

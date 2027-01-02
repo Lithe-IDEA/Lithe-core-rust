@@ -158,22 +158,12 @@ pub(crate) fn visible_children(
         .filter_map(Result::ok)
         .filter_map(|entry| visible_child(entry, root, rules, &mut nested_worktrees, linked_parent))
         .collect::<Vec<_>>();
-    children.sort_by(|left, right| {
-        right.1.cmp(&left.1).then_with(|| {
-            left.0
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default()
-                .to_lowercase()
-                .cmp(
-                    &right
-                        .0
-                        .file_name()
-                        .and_then(|value| value.to_str())
-                        .unwrap_or_default()
-                        .to_lowercase(),
-                )
-        })
+    children.sort_by_cached_key(|(child, is_directory)| {
+        let name = child.file_name().and_then(|value| value.to_str());
+        (
+            std::cmp::Reverse(*is_directory),
+            name.unwrap_or_default().to_lowercase(),
+        )
     });
     nested_worktrees.sort();
     Ok(VisibleDirectory {
