@@ -754,8 +754,8 @@ export interface Host {
       section?: 'summary'|'projects'|'targets'|'modelTasks'|'declaredTasks'|'options'}, Record<string, unknown>>;
     reload: Scoped<{instanceID: string}, Record<string, unknown>>;
     setOption: Scoped<{instanceID: string; optionID: string; value: null|boolean|string|readonly string[]}, Record<string, unknown>>;
-    execute: Scoped<{instanceID: string; taskID: string; projectID?: string; modelTaskID?: string; targetID?: string;
-      userArguments?: readonly string[]; waitMilliseconds?: number}, Record<string, unknown>>;
+    execute: Scoped<{instanceID: string; projectID?: string; userArguments?: readonly string[]; waitMilliseconds?: number} &
+      ({taskID: string; targetID?: string; modelTaskID?: never} | {modelTaskID: string; taskID?: never; targetID?: never}), Record<string, unknown>>;
   };
   readonly run: {
     listConfigurations: ScopedOptional<Record<string, never>, Record<string, unknown>>;

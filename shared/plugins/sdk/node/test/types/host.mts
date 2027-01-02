@@ -330,6 +330,14 @@ async function workspaceServices(context: WorkspaceContext) {
   await backend.host.operations.readOutput(context, { operationID: 'id', level: 'error' });
   await backend.host.run.listConfigurations(context);
   await backend.host.build.setOption(context, { instanceID: 'b', optionID: 'x', value: null });
+  await backend.host.build.execute(context, { instanceID: 'b', taskID: 't', targetID: 'app' });
+  await backend.host.build.execute(context, { instanceID: 'b', modelTaskID: 'm', projectID: 'p' });
+  // @ts-expect-error A build execution requires taskID or modelTaskID.
+  await backend.host.build.execute(context, { instanceID: 'b' });
+  // @ts-expect-error A build execution cannot specify both taskID and modelTaskID.
+  await backend.host.build.execute(context, { instanceID: 'b', taskID: 't', modelTaskID: 'm' });
+  // @ts-expect-error A model task excludes targetID.
+  await backend.host.build.execute(context, { instanceID: 'b', modelTaskID: 'm', targetID: 'app' });
   // @ts-expect-error A cursor continues an unfiltered page.
   await backend.host.operations.readOutput(context, { operationID: 'id', cursor: 'p', tailLines: 1 });
   // @ts-expect-error A definition needs a position.

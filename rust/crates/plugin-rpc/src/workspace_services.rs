@@ -74,6 +74,44 @@ pub(super) fn check_params(method: &str, params: &Value) -> Result<(), HostReque
     if !fields.get("context").is_some_and(is_context_reference) {
         return Err(invalid());
     }
+    let known: &[&str] = match method {
+        "lithe/host/diagnostics/read" => &["path", "severity", "limit"],
+        "lithe/host/diagnostics/checkDocument" => &["path", "waitMilliseconds", "limit"],
+        "lithe/host/symbols/query" => &["kind", "path", "line", "column", "query", "limit"],
+        "lithe/host/build/inspect" => &["instanceID", "projectID", "section", "offset", "limit"],
+        "lithe/host/build/reload" => &["instanceID"],
+        "lithe/host/build/setOption" => &["instanceID", "optionID", "value"],
+        "lithe/host/build/execute" => &[
+            "instanceID",
+            "taskID",
+            "projectID",
+            "targetID",
+            "modelTaskID",
+            "userArguments",
+            "waitMilliseconds",
+        ],
+        "lithe/host/run/listConfigurations" | "lithe/host/operations/list" => &[],
+        "lithe/host/run/startConfiguration" => &["configurationID", "waitMilliseconds"],
+        "lithe/host/run/restartOperation" => &["operationID", "waitMilliseconds"],
+        "lithe/host/operations/stop" => &["operationID"],
+        "lithe/host/operations/readOutput" => {
+            &["operationID", "cursor", "level", "contains", "tailLines"]
+        }
+        _ => return Err(invalid()),
+    };
+    // Check unknown options against the method's full field set first so
+    // mode-incompatible known fields report invalidParams instead of
+    // unsupportedOption.
+    for key in fields.keys() {
+        if key != "context" && !known.contains(&key.as_str()) {
+            return Err(HostRequestRefusal {
+                rpc_code: host_rpc_code(codes::HOST_UNSUPPORTED_OPTION),
+                code: codes::HOST_UNSUPPORTED_OPTION,
+                message: "Unsupported workspace service option.",
+                details: Some(json!({"option":key})),
+            });
+        }
+    }
     let (required, optional): (&[&str], &[&str]) = match method {
         "lithe/host/diagnostics/read" => (&[], &["path", "severity", "limit"]),
         "lithe/host/diagnostics/checkDocument" => (&["path"], &["waitMilliseconds", "limit"]),
@@ -98,16 +136,22 @@ pub(super) fn check_params(method: &str, params: &Value) -> Result<(), HostReque
         }
         "lithe/host/build/reload" => (&["instanceID"], &[]),
         "lithe/host/build/setOption" => (&["instanceID", "optionID", "value"], &[]),
-        "lithe/host/build/execute" => (
-            &["instanceID", "taskID"],
-            &[
-                "projectID",
-                "targetID",
-                "modelTaskID",
-                "userArguments",
-                "waitMilliseconds",
-            ],
-        ),
+        "lithe/host/build/execute" => {
+            match (
+                fields.contains_key("taskID"),
+                fields.contains_key("modelTaskID"),
+            ) {
+                (true, false) => (
+                    &["instanceID", "taskID"],
+                    &["projectID", "targetID", "userArguments", "waitMilliseconds"],
+                ),
+                (false, true) => (
+                    &["instanceID", "modelTaskID"],
+                    &["projectID", "userArguments", "waitMilliseconds"],
+                ),
+                _ => return Err(invalid()),
+            }
+        }
         "lithe/host/run/listConfigurations" | "lithe/host/operations/list" => (&[], &[]),
         "lithe/host/run/startConfiguration" => (&["configurationID"], &["waitMilliseconds"]),
         "lithe/host/run/restartOperation" => (&["operationID"], &["waitMilliseconds"]),
@@ -127,15 +171,9 @@ pub(super) fn check_params(method: &str, params: &Value) -> Result<(), HostReque
         if key == "context" {
             continue;
         }
-        if !required.contains(&key.as_str()) && !optional.contains(&key.as_str()) {
-            return Err(HostRequestRefusal {
-                rpc_code: host_rpc_code(codes::HOST_UNSUPPORTED_OPTION),
-                code: codes::HOST_UNSUPPORTED_OPTION,
-                message: "Unsupported workspace service option.",
-                details: Some(json!({"option":key})),
-            });
-        }
-        if !valid(key, value) {
+        if (!required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
+            || !valid(key, value)
+        {
             return Err(invalid());
         }
     }
@@ -219,7 +257,24 @@ mod tests {
                 json!({"kind":"workspace","query":"q","path":"a"}),
             ),
             ("symbols/query", json!({"kind":"document","path":"a//b"})),
+            (
+                "symbols/query",
+                json!({"kind":"document","path":"a","line":1}),
+            ),
+            (
+                "symbols/query",
+                json!({"kind":"definition","path":"a","line":1,"column":1,"query":"q"}),
+            ),
             ("build/inspect", json!({"section":"targets"})),
+            ("build/execute", json!({"instanceID":"i"})),
+            (
+                "build/execute",
+                json!({"instanceID":"i","taskID":"t","modelTaskID":"m"}),
+            ),
+            (
+                "build/execute",
+                json!({"instanceID":"i","modelTaskID":"m","targetID":"tgt"}),
+            ),
             (
                 "build/execute",
                 json!({"instanceID":"i","taskID":"t","userArguments":["a\nb"]}),
@@ -228,12 +283,52 @@ mod tests {
                 "operations/readOutput",
                 json!({"operationID":"id","cursor":"cursor","level":"error"}),
             ),
+            (
+                "operations/readOutput",
+                json!({"operationID":"id","cursor":"cursor","tailLines":1}),
+            ),
         ] {
             params["context"] = json!({"contextID":"ctx","generation":1});
-            assert!(
-                check_params(&format!("lithe/host/{method}"), &params).is_err(),
+            assert_eq!(
+                check_params(&format!("lithe/host/{method}"), &params)
+                    .unwrap_err()
+                    .code,
+                codes::HOST_INVALID_PARAMS,
                 "{method} {params}"
             );
+        }
+    }
+
+    #[test]
+    fn model_task_execution_and_unknown_options_keep_distinct_error_codes() {
+        let context = json!({"contextID":"ctx","generation":1});
+        let model_task = json!({
+            "context": context,
+            "instanceID": "i",
+            "modelTaskID": "m",
+            "projectID": "p",
+            "waitMilliseconds": 5
+        });
+        assert!(check_params("lithe/host/build/execute", &model_task).is_ok());
+
+        for (method, mut params) in [
+            ("build/execute", json!({"instanceID":"i","modelTaskID":"m"})),
+            ("symbols/query", json!({"kind":"workspace","query":"q"})),
+            (
+                "operations/readOutput",
+                json!({"operationID":"id","cursor":"cursor"}),
+            ),
+            ("build/inspect", json!({"section":"targets"})),
+        ] {
+            params["context"] = context.clone();
+            params["command"] = json!("unexpected");
+            let refusal = check_params(&format!("lithe/host/{method}"), &params).unwrap_err();
+            assert_eq!(
+                refusal.code,
+                codes::HOST_UNSUPPORTED_OPTION,
+                "{method} {params}"
+            );
+            assert_eq!(refusal.details, Some(json!({"option": "command"})));
         }
     }
 }

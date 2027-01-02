@@ -410,7 +410,7 @@ public final class Host {
         return channel.capabilities();
     }
 
-    /** Accesses the calling plugin's effective build options and configuration changes. */
+    /** Accesses workspace build instances and the calling plugin's effective build options. */
     public Build build() {
         return build;
     }

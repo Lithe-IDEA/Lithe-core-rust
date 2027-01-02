@@ -226,7 +226,24 @@ fn is_absolute(value: &str) -> bool {
                 .is_some_and(u8::is_ascii_alphabetic)
 }
 
+fn has_drive_prefix(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes.get(2), None | Some(b'/'))
+}
+
 fn strip_root<'a>(raw: &'a str, root: &str) -> Option<&'a str> {
+    // JVM tools such as maven-compiler-plugin emit Windows paths with a leading
+    // slash (`/C:/path/App.java`). Drop that single slash only against a drive root.
+    let raw = if has_drive_prefix(root) {
+        raw.strip_prefix('/')
+            .filter(|rest| has_drive_prefix(rest))
+            .unwrap_or(raw)
+    } else {
+        raw
+    };
     // A different tool path can place this byte offset inside a UTF-8 character.
     let prefix = raw.get(..root.len())?;
     // Windows drive letters differ in case between tools.
@@ -492,6 +509,57 @@ mod tests {
             Some("中文/file")
         );
         assert_eq!(strip_root("/workspace", "/workspace"), Some("."));
+    }
+
+    #[test]
+    fn windows_slash_prefixed_drive_paths_relativize_without_weakening_boundaries() {
+        assert_eq!(
+            strip_root("/C:/workspace/src/App.java", "C:/workspace"),
+            Some("src/App.java")
+        );
+        assert_eq!(
+            strip_root("/c:/WORKSPACE/src/App.java", "C:/workspace"),
+            Some("src/App.java")
+        );
+        assert_eq!(strip_root("/C:/workspace", "C:/workspace"), Some("."));
+        assert_eq!(strip_root("/C:/src/App.java", "C:"), Some("src/App.java"));
+        assert_eq!(strip_root("/C:", "C:"), Some("."));
+        assert_eq!(
+            strip_root("/C:/workspace-other/src/App.java", "C:/workspace"),
+            None
+        );
+        assert_eq!(
+            strip_root("/D:/workspace/src/App.java", "C:/workspace"),
+            None
+        );
+        assert_eq!(
+            strip_root("//C:/workspace/src/App.java", "C:/workspace"),
+            None
+        );
+        assert_eq!(strip_root("/C:relative/App.java", "C:/workspace"), None);
+        assert_eq!(strip_root("/C:/workspace/src/App.java", "/workspace"), None);
+
+        let workspace = Workspace {
+            roots: vec![slashed(r"C:\workspace")],
+            path: PathBuf::from("C:/workspace"),
+        };
+        assert_eq!(
+            workspace.relativize("/C:/workspace/src/App.java", "."),
+            Some("src/App.java".to_string())
+        );
+        assert_eq!(
+            workspace.relativize(r"\C:\workspace\src\App.java", "."),
+            Some("src/App.java".to_string())
+        );
+        assert_eq!(
+            workspace.relativize("/C:/workspace/src/../src/App.java", "."),
+            Some("src/App.java".to_string())
+        );
+        assert_eq!(
+            workspace.relativize("/C:/workspace/../outside/App.java", "."),
+            None
+        );
+        assert_eq!(workspace.relativize("/C:/other/App.java", "."), None);
     }
 
     #[test]
