@@ -10920,6 +10920,32 @@ registration is permitted. See [fixtures](../fixtures/application/file-associati
 
 ## Plugin workflow projections (`plugins.workflow`)
 
+The [workspace query fixtures](../fixtures/plugins/workspace-queries.json) cover
+private native projections of already authorized workspace requests.
+
+- `workspaceExecutionWait` takes `{kind,waitMilliseconds?}`. A build returns at
+  reservation, a run waits up to 5000 ms for launch, and an explicit 0–5000 ms
+  selects completion. The host waits on the returned `until` event for at most
+  `milliseconds` and includes `finished` for explicit waits.
+- `workspaceOutputWindow` takes `{operationID,first,length,cursor?}` for up to
+  4 MiB of immutable completed lines including LF. It returns `offset,size,reset`.
+  Send `workspaceOutputPage` the same identity, first sequence and length, the
+  offset and the requested `text` (drop a partial UTF-8 character at the end of
+  the three-byte lookahead). Core returns `output,nextCursor,hasMore`. The UTF-8
+  payload is at most 32 KiB. Cursors bind the execution, first sequence and offset.
+- `workspaceOutputFilter` takes `{lines,level?,contains?,tailLines?,newer?,evicted?}`.
+  Pass batches of complete lines in chronological order, newest batch first,
+  carrying the last `output` as `newer`. Stop on `truncated` or the oldest batch.
+  Set `evicted` on that batch for a console with discarded history. Matches are
+  case insensitive and keep the latest 32 KiB at UTF-8 boundaries.
+- `workspaceBuildPage` takes `{selected,status?,section?,projectID?,offset?,limit?,
+  rows,more?,previous?}`. Send at most 128 identity rows of one section per call.
+  `status` contains `loaded,loading,failed,running` for summaries. Pass `previous`
+  unchanged to the next batch when returned. Filtering precedes the offset. The
+  final response includes at most 20 rows by default (1–100) within 32 KiB of
+  encoded JSON. A single oversized row produces an empty truncated page with an
+  advancing offset. The host never forwards intermediate progress to a backend.
+
 `operation:"prepare"` takes `{method,params,manifest?}` and returns strictly checked params
 and `{textBytes,httpHeaderBytes,outputLines,outputBytes,resources}` limits. Network and
 preview defaults, resource preview types and status command declarations are resolved
