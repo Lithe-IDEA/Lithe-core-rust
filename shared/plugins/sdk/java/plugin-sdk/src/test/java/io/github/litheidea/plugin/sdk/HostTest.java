@@ -1369,6 +1369,22 @@ class HostTest {
     }
 
     @Test
+    void diagnosticsReadByOperationIDUsesCurrentContext() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        try {
+            CompletableFuture<Map<String, Object>> calling = backend.host().diagnostics()
+                    .read(CONTEXT, map("operationID", "op-1", "severity", "error"));
+            Map<String, Object> req = nextRequest(host, "lithe/host/diagnostics/read");
+            assertEquals(map("context", CONTEXT, "operationID", "op-1", "severity", "error"), req.get("params"));
+            host.send(map("id", req.get("id"), "result", map("operationID", "op-1", "errorCount", 1)));
+            assertEquals(map("operationID", "op-1", "errorCount", 1L), value(calling));
+        } finally {
+            host.close();
+        }
+    }
+
+    @Test
     void documentCheckUsesCurrentContext() {
         Backend backend = Backend.create(null, null);
         TestHost host = session(backend);

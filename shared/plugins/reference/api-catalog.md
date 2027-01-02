@@ -173,7 +173,7 @@ Lithe 的插件公共 API 按 [API 实施计划](https://github.com/1lck/Lithe-I
 | API-24 | `terminal/dispose` | 关闭终端，彻底释放句柄、启动配置和历史 | `terminal.create` | 0 |
 | API-24 | `terminal/onExit` | 订阅终端每个 `generation` 的退出结果 | `terminal.create` | 0 |
 | API-25 | `editor/registerProviders` | 注册编辑器语言功能 Provider：把 `definition`、`hover`、`completion`、`codeLens`、`foldingRange`、`semanticTokens`、`colorDecorations`、`documentLink` 绑定到后端的普通函数和文件范围（`selector`）；颜色范围用单独的明暗色 legend，跨来源按稳定 sourceId 字典序合并，返回 `subscriptionID`；语言服务器优先，插件结果只补充 | `editor.providers`（同时需要 `documents.read`） | 0 |
-| API-25 | `diagnostics/read` | 读取已发布的工作区诊断 | `diagnostics.read` | 0 |
+| API-25 | `diagnostics/read` | 读取已发布的工作区诊断，或按可选 `operationID` 读取指定保留执行的结构化编译错误 | `diagnostics.read` | 0 |
 | API-25 | `diagnostics/checkDocument` | 核对磁盘文本和指定版本的文档诊断 | `diagnostics.check` | 0 |
 | API-25 | `symbols/query` | 查询定义、引用、符号或大纲 | `symbols.read` | 0 |
 | API-25 | `languageServer/request` | 向本插件自己的语言服务器发 JSON-RPC 请求，受会话策略检查，返回 `{value}` | `languageServer.request` | 0 |
@@ -441,7 +441,7 @@ Requests a backend sends to the host, all prefixed `lithe/host/`; the tables omi
 | API-24 | `terminal/dispose` | Closes the terminal and releases its handle, launch settings, and history for good | `terminal.create` | 0 |
 | API-24 | `terminal/onExit` | Subscribes to the exit outcome of each `generation` of a terminal | `terminal.create` | 0 |
 | API-25 | `editor/registerProviders` | Registers editor language-feature providers: binds `definition`, `hover`, `completion`, `codeLens`, `foldingRange`, `semanticTokens`, `colorDecorations`, or `documentLink` to an ordinary backend function and file ranges (`selector`), and returns a `subscriptionID`; color ranges use a separate light/dark legend and merge by stable `sourceId` lexical order; the language server answers first for language features, while color ranges layer independently over syntax and semantic tokens | `editor.providers` (also needs `documents.read`) | 0 |
-| API-25 | `diagnostics/read` | Read published workspace diagnostics | `diagnostics.read` | 0 |
+| API-25 | `diagnostics/read` | Read published workspace diagnostics, or structured compilation errors for a retained execution by optional `operationID` | `diagnostics.read` | 0 |
 | API-25 | `diagnostics/checkDocument` | Check a document against disk and versioned diagnostics | `diagnostics.check` | 0 |
 | API-25 | `symbols/query` | Look up definitions, references, symbols or an outline | `symbols.read` | 0 |
 | API-25 | `languageServer/request` | Sends a JSON-RPC request to the plugin's own language server, checked against the session policy, and returns `{value}` | `languageServer.request` | 0 |

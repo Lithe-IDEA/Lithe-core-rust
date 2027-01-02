@@ -1098,7 +1098,10 @@ public final class Host {
     public final class WorkspaceDiagnostics {
         private WorkspaceDiagnostics() {}
 
-        /** Read published workspace diagnostics. Requires {@code diagnostics.read}. */
+        /**
+         * Read published workspace diagnostics, or structured compilation errors for a retained
+         * execution when {@code operationID} is supplied. Requires {@code diagnostics.read}.
+         */
         public CompletableFuture<Map<String, Object>> read(Map<String, ?> context, Map<String, ?> params) {
             return scoped(Protocol.HOST_DIAGNOSTICS_READ, context, params);
         }

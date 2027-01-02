@@ -1116,6 +1116,7 @@ test('workspace.retain acquires a workspace lease and disposes its subscription'
 test('workspace services attach only the current context reference', async () => {
   const { backend, host } = await session();
   for (const [name, params] of [
+    ['diagnostics/read', { operationID: 'op-1', severity: 'error' }],
     ['diagnostics/checkDocument', { path: 'src/a.c' }],
     ['symbols/query', { kind: 'workspace', query: 'main' }],
     ['operations/readOutput', { operationID: 'id', tailLines: 1 }],

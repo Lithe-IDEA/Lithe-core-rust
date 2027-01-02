@@ -1,0 +1,283 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "project diagnostics converts zero-based positions and omits out-of-root items",
+      "command": "workbench.workspaceQuery.project",
+      "payload": {
+        "kind": "diagnostics",
+        "path": "src/App.java",
+        "severity": "error",
+        "limit": 10,
+        "available": true,
+        "items": [
+          {
+            "path": "../outside.java",
+            "line": 0,
+            "column": 0,
+            "severity": 1,
+            "message": "escape"
+          },
+          {
+            "path": "src/App.java",
+            "line": 4,
+            "column": 9,
+            "severity": 1,
+            "message": "cannot find symbol",
+            "code": "compiler.err.cant.resolve",
+            "source": "javac"
+          },
+          {
+            "path": "src/App.java",
+            "line": 7,
+            "column": 2,
+            "severity": 2,
+            "message": "unused variable"
+          }
+        ]
+      },
+      "expected": {
+        "diagnostics": [
+          {
+            "path": "src/App.java",
+            "line": 5,
+            "column": 10,
+            "severity": "error",
+            "message": "cannot find symbol",
+            "code": "compiler.err.cant.resolve",
+            "source": "javac"
+          }
+        ],
+        "state": "snapshot",
+        "verified": false,
+        "truncated": true
+      }
+    },
+    {
+      "name": "project diagnostics reports building while build is active",
+      "command": "workbench.workspaceQuery.project",
+      "payload": {
+        "kind": "diagnostics",
+        "available": false,
+        "building": true,
+        "items": []
+      },
+      "expected": {
+        "diagnostics": [],
+        "state": "building",
+        "verified": false,
+        "truncated": false
+      }
+    },
+    {
+      "name": "project definition deduplicates locations and distinguishes fileLocal fallback",
+      "command": "workbench.workspaceQuery.project",
+      "payload": {
+        "kind": "definition",
+        "languageServer": false,
+        "items": [
+          { "path": "src/main.c", "line": 2, "column": 4 },
+          { "path": "src/main.c", "line": 2, "column": 4 },
+          { "path": "src/util.c", "line": 0, "column": 1 }
+        ]
+      },
+      "expected": {
+        "locations": [
+          { "path": "src/main.c", "line": 3, "column": 5 },
+          { "path": "src/util.c", "line": 1, "column": 2 }
+        ],
+        "origin": "fileLocal",
+        "truncated": false
+      }
+    },
+    {
+      "name": "project outline preserves integer LSP SymbolKind, depth and deduplication",
+      "command": "workbench.workspaceQuery.project",
+      "payload": {
+        "kind": "outline",
+        "items": [
+          { "path": "src/App.java", "line": 0, "column": 0, "name": "App", "kind": 5, "depth": 0 },
+          { "path": "src/App.java", "line": 2, "column": 4, "name": "run", "kind": 6, "depth": 1 },
+          { "path": "src/App.java", "line": 2, "column": 4, "name": "run", "kind": 6, "depth": 1 }
+        ]
+      },
+      "expected": {
+        "symbols": [
+          { "path": "src/App.java", "line": 1, "column": 1, "name": "App", "kind": 5, "depth": 0 },
+          { "path": "src/App.java", "line": 3, "column": 5, "name": "run", "kind": 6, "depth": 1 }
+        ],
+        "origin": "languageServer",
+        "truncated": false
+      }
+    },
+    {
+      "name": "checkDocument reports verified clean only when disk, version and complete empty diagnostics agree",
+      "command": "workbench.workspaceQuery.checkDocument",
+      "payload": {
+        "path": "src/App.java",
+        "available": true,
+        "diskMatches": true,
+        "documentVersion": 5,
+        "diagnosticVersion": 5,
+        "items": []
+      },
+      "expected": {
+        "scope": "document",
+        "state": "clean",
+        "verified": true,
+        "documentVersion": 5,
+        "diagnostics": [],
+        "truncated": false
+      }
+    },
+    {
+      "name": "checkDocument never reports clean when diagnostic version lags behind document version",
+      "command": "workbench.workspaceQuery.checkDocument",
+      "payload": {
+        "path": "src/App.java",
+        "available": true,
+        "diskMatches": true,
+        "documentVersion": 6,
+        "diagnosticVersion": 5,
+        "items": []
+      },
+      "expected": {
+        "scope": "document",
+        "state": "checking",
+        "verified": false,
+        "diagnostics": [],
+        "truncated": false
+      }
+    },
+    {
+      "name": "checkDocument never reports clean when truncated empty list was supplied",
+      "command": "workbench.workspaceQuery.checkDocument",
+      "payload": {
+        "path": "src/App.java",
+        "available": true,
+        "diskMatches": true,
+        "documentVersion": 5,
+        "diagnosticVersion": 5,
+        "truncated": true,
+        "items": []
+      },
+      "expected": {
+        "scope": "document",
+        "state": "unavailable",
+        "verified": false,
+        "diagnostics": [],
+        "truncated": true
+      }
+    },
+    {
+      "name": "checkDocument reports verified errors when versioned diagnostics contain an error",
+      "command": "workbench.workspaceQuery.checkDocument",
+      "payload": {
+        "path": "src/App.java",
+        "available": true,
+        "diskMatches": true,
+        "documentVersion": 5,
+        "diagnosticVersion": 5,
+        "items": [
+          {
+            "path": "src/App.java",
+            "line": 10,
+            "column": 3,
+            "severity": 1,
+            "message": "incompatible types"
+          }
+        ]
+      },
+      "expected": {
+        "scope": "document",
+        "state": "errors",
+        "verified": true,
+        "documentVersion": 5,
+        "diagnostics": [
+          {
+            "path": "src/App.java",
+            "line": 11,
+            "column": 4,
+            "severity": "error",
+            "message": "incompatible types"
+          }
+        ],
+        "truncated": false
+      }
+    },
+    {
+      "name": "filterOutput selects trailing error lines in chronological order including Chinese markers",
+      "command": "workbench.workspaceQuery.filterOutput",
+      "payload": {
+        "lines": [
+          "[INFO] compiling 12 files",
+          "[ERROR] src/A.java:1: missing return",
+          "[WARNING] deprecated API",
+          "错误: src/B.java:9: 找不到符号"
+        ],
+        "level": "error",
+        "tailLines": 2
+      },
+      "expected": {
+        "output": "[ERROR] src/A.java:1: missing return\n错误: src/B.java:9: 找不到符号\n",
+        "truncated": false
+      }
+    },
+    {
+      "name": "pageOutput resumes cleanly from a valid SHA-256 prefix cursor",
+      "command": "workbench.workspaceQuery.pageOutput",
+      "payload": {
+        "operationID": "op-1",
+        "output": "alpha\nbeta\n",
+        "cursor": "6:703cf9a440625188118c26020eaa56d21e319d019b997018acf48abc14691310"
+      },
+      "expected": {
+        "output": "beta\n",
+        "nextCursor": "11:e3a00beb7853c1bcbd90b59191fc317ce3ff0dcda25c168a4c2526dcba846524",
+        "reset": false,
+        "hasMore": false
+      }
+    },
+    {
+      "name": "pageOutput resets when cursor belongs to another operationID",
+      "command": "workbench.workspaceQuery.pageOutput",
+      "payload": {
+        "operationID": "op-1",
+        "output": "alpha\nbeta\n",
+        "cursor": "6:8a1688ecd4b91c3b5701c1c5e7b2debe5011052bba5220a78caae3b992130b70"
+      },
+      "expected": {
+        "output": "alpha\nbeta\n",
+        "nextCursor": "11:e3a00beb7853c1bcbd90b59191fc317ce3ff0dcda25c168a4c2526dcba846524",
+        "reset": true,
+        "hasMore": false
+      }
+    }
+  ],
+  "errors": [
+    {
+      "name": "project rejects zero limit",
+      "command": "workbench.workspaceQuery.project",
+      "payload": { "kind": "diagnostics", "limit": 0 },
+      "error": "invalid_request"
+    },
+    {
+      "name": "checkDocument rejects parent traversal path",
+      "command": "workbench.workspaceQuery.checkDocument",
+      "payload": { "path": "../secret.txt" },
+      "error": "invalid_request"
+    },
+    {
+      "name": "filterOutput rejects tailLines above 4000",
+      "command": "workbench.workspaceQuery.filterOutput",
+      "payload": { "lines": [], "tailLines": 4001 },
+      "error": "invalid_request"
+    },
+    {
+      "name": "pageOutput rejects blank operationID",
+      "command": "workbench.workspaceQuery.pageOutput",
+      "payload": { "operationID": "   ", "output": "x" },
+      "error": "invalid_request"
+    }
+  ]
+}

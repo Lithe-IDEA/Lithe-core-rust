@@ -1855,7 +1855,8 @@ pub struct WorkspaceDiagnostics {
 }
 
 impl WorkspaceDiagnostics {
-    /// Read published workspace diagnostics. Requires `diagnostics.read`.
+    /// Read published workspace diagnostics, or structured errors for one retained execution
+    /// when `operationID` is supplied. Requires `diagnostics.read`.
     pub fn read(&self, context: &WorkspaceContext, params: Value) -> Result<Value, SdkError> {
         self.host.scoped(methods::DIAGNOSTICS_READ, context, params)
     }

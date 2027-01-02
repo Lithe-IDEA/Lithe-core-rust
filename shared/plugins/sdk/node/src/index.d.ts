@@ -749,7 +749,7 @@ export interface Host {
     stop: Scoped<{operationID: string}, Record<string, unknown>>;
   };
   readonly diagnostics: {
-    read: ScopedOptional<{path?: string; severity?: 'all'|'error'|'warning'|'information'|'hint'; limit?: number}, Record<string, unknown>>;
+    read: ScopedOptional<{operationID?: string; path?: string; severity?: 'all'|'error'|'warning'|'information'|'hint'; limit?: number}, Record<string, unknown>>;
     checkDocument: Scoped<{path: string; limit?: number; waitMilliseconds?: number}, Record<string, unknown>>;
   };
   readonly symbols: {

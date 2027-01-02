@@ -75,7 +75,7 @@ pub(super) fn check_params(method: &str, params: &Value) -> Result<(), HostReque
         return Err(invalid());
     }
     let known: &[&str] = match method {
-        "lithe/host/diagnostics/read" => &["path", "severity", "limit"],
+        "lithe/host/diagnostics/read" => &["operationID", "path", "severity", "limit"],
         "lithe/host/diagnostics/checkDocument" => &["path", "waitMilliseconds", "limit"],
         "lithe/host/symbols/query" => &["kind", "path", "line", "column", "query", "limit"],
         "lithe/host/build/inspect" => &["instanceID", "projectID", "section", "offset", "limit"],
@@ -113,7 +113,7 @@ pub(super) fn check_params(method: &str, params: &Value) -> Result<(), HostReque
         }
     }
     let (required, optional): (&[&str], &[&str]) = match method {
-        "lithe/host/diagnostics/read" => (&[], &["path", "severity", "limit"]),
+        "lithe/host/diagnostics/read" => (&[], &["operationID", "path", "severity", "limit"]),
         "lithe/host/diagnostics/checkDocument" => (&["path"], &["waitMilliseconds", "limit"]),
         "lithe/host/symbols/query" => match params["kind"].as_str() {
             Some("definition" | "references") => (&["kind", "path", "line", "column"], &["limit"]),
@@ -248,6 +248,8 @@ mod tests {
             ("diagnostics/read", json!({"path":"../outside"})),
             ("diagnostics/read", json!({"path":"C:/outside"})),
             ("diagnostics/read", json!({"limit":0})),
+            ("diagnostics/read", json!({"operationID":"   "})),
+            ("diagnostics/read", json!({"operationID":"op\n1"})),
             (
                 "symbols/query",
                 json!({"kind":"references","line":0,"column":1,"path":"a"}),
@@ -310,6 +312,15 @@ mod tests {
             "waitMilliseconds": 5
         });
         assert!(check_params("lithe/host/build/execute", &model_task).is_ok());
+
+        let operation_diagnostics = json!({
+            "context": context,
+            "operationID": "ide-build-abcdef123456-1",
+            "path": "src/App.java",
+            "severity": "error",
+            "limit": 20
+        });
+        assert!(check_params("lithe/host/diagnostics/read", &operation_diagnostics).is_ok());
 
         for (method, mut params) in [
             ("build/execute", json!({"instanceID":"i","modelTaskID":"m"})),

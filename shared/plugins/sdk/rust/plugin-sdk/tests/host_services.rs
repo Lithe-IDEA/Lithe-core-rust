@@ -1967,6 +1967,27 @@ fn staged_changes_list_the_next_commit() {
 }
 
 #[test]
+fn diagnostics_read_by_operation_id_uses_current_context() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let calling = background(move || {
+        host.diagnostics()
+            .read(&context(), json!({"operationID":"op-1","severity":"error"}))
+    });
+    let request = session.take("lithe/host/diagnostics/read");
+    assert_eq!(
+        request["params"],
+        json!({"context":context().to_value(),"operationID":"op-1","severity":"error"})
+    );
+    session.reply(&request, json!({"operationID":"op-1","errorCount":1}));
+    assert_eq!(
+        done(&calling).unwrap(),
+        json!({"operationID":"op-1","errorCount":1})
+    );
+}
+
+#[test]
 fn document_check_uses_current_context() {
     let backend = Backend::new("test-backend");
     let host = backend.handle().host();

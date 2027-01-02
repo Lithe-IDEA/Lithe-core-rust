@@ -175,6 +175,18 @@ pub enum CoreCommand {
     /// Plans which saved workspaces to reopen on startup
     /// (`workbench.workspaceSession.planRestore`), from `lithe-core-rules`.
     WorkbenchWorkspaceSessionPlanRestore,
+    /// Projects workspace diagnostics, symbols or locations with 1-based UTF-16 coordinates and
+    /// a 32 KiB JSON budget (`workbench.workspaceQuery.project`), from `lithe-core-rules`.
+    WorkbenchWorkspaceQueryProject,
+    /// Evaluates verified single-document check status against disk and versioned diagnostics
+    /// (`workbench.workspaceQuery.checkDocument`), from `lithe-core-rules`.
+    WorkbenchWorkspaceQueryCheckDocument,
+    /// Filters trailing operation output lines by level/substring within a 32 KiB UTF-8 budget
+    /// (`workbench.workspaceQuery.filterOutput`), from `lithe-core-rules`.
+    WorkbenchWorkspaceQueryFilterOutput,
+    /// Pages operation output with a SHA-256 prefix-bound cursor and 32 KiB UTF-8 slices
+    /// (`workbench.workspaceQuery.pageOutput`), from `lithe-core-rules`.
+    WorkbenchWorkspaceQueryPageOutput,
     /// Resolves terminal link candidates into file or external targets (`terminal.parseLinkTarget`).
     TerminalParseLinkTarget,
     /// Selects a complete terminal provider variant without activating it.
@@ -1654,6 +1666,14 @@ impl CoreCommand {
             "workbench.workspaceSession.planRestore" => {
                 Some(Self::WorkbenchWorkspaceSessionPlanRestore)
             }
+            "workbench.workspaceQuery.project" => Some(Self::WorkbenchWorkspaceQueryProject),
+            "workbench.workspaceQuery.checkDocument" => {
+                Some(Self::WorkbenchWorkspaceQueryCheckDocument)
+            }
+            "workbench.workspaceQuery.filterOutput" => {
+                Some(Self::WorkbenchWorkspaceQueryFilterOutput)
+            }
+            "workbench.workspaceQuery.pageOutput" => Some(Self::WorkbenchWorkspaceQueryPageOutput),
             "terminal.resolveProvider" => Some(Self::TerminalResolveProvider),
             "terminal.authorizeProvider" => Some(Self::TerminalAuthorizeProvider),
             "plugins.nativeExecution.resolve" => Some(Self::PluginsNativeExecutionResolve),

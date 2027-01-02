@@ -10938,3 +10938,38 @@ retained history. Unknown operations/fields and malformed projection input fail
 with `invalid_request`. This hot path is excluded from request tracing; its text
 may contain secrets. Public backend methods and lifecycle are specified in the
 [plugin contract](../../shared/plugins/contract/v1/README.md#workflow-host-methods).
+
+## Workspace query projection, document check and output paging (`workbench.workspaceQuery.*`)
+
+These pure, synchronous rules live in `rust/crates/core-rules` and share the
+[workspace query fixtures](../fixtures/workbench/workspace-query-v1.json). Hosts supply
+bounded observations from live editor, language-server, build and console state; Core owns
+coordinate conversion, deduplication, verification state rules, byte budgets and cursor binding.
+
+- `workbench.workspaceQuery.project` accepts `{kind, path?, severity?, limit?, truncated?,
+  available?, building?, languageServer?, items}` (`kind` is `diagnostics`, `checkDocument`,
+  `symbols`, `outline`, `definition` or `references`; `limit` is `1..=100`, default `20`;
+  at most `4096` items). Internal zero-based lines and UTF-16 columns are converted to one-based
+  positions; out-of-root paths, negative positions and non-matching diagnostics are omitted and
+  mark `truncated: true`; symbols and navigation locations deduplicate by
+  `(path, name, line, column)` while preserving provider order; rows stop before exceeding the
+  `32 KiB - 256 B` JSON byte budget. Diagnostic queries return `{diagnostics, state, verified: false,
+  truncated}` (`building`, `unavailable` or `snapshot`); symbol/outline queries return
+  `{symbols, origin: "languageServer", truncated}`; navigation queries return
+  `{locations, origin: "languageServer" | "fileLocal", truncated}`.
+- `workbench.workspaceQuery.checkDocument` accepts `{path, limit?, truncated?, available?,
+  building?, pending?, documentVersion?, diagnosticVersion?, diskMatches?, items}` and returns
+  `{scope: "document", state, verified, documentVersion?, diagnostics, truncated}`. Only
+  `clean` and `errors` set `verified: true` and carry `documentVersion`. A document is `clean`
+  only when `available` and `diskMatches` are true, `pending` and `building` are false,
+  `documentVersion > 0` equals `diagnosticVersion`, `items` is empty and `truncated` is false;
+  truncated or missing evidence never reports `clean`.
+- `workbench.workspaceQuery.filterOutput` accepts `{lines, tailLines?, level?, contains?}`
+  (`tailLines <= 4000`, `lines.len() <= 65536`, `contains <= 256` scalar values; `level` is
+  `error`, `warning` or `errorOrWarning`) and selects matching trailing lines in reverse within
+  a `32 KiB` UTF-8 character-boundary budget, returning `{output, truncated}`.
+- `workbench.workspaceQuery.pageOutput` accepts `{operationID, output, cursor?}` (`output <= 8 MiB`,
+  `cursor <= 128` bytes) and returns `{output, nextCursor, reset, hasMore}`. Cursors have the
+  form `<byteOffset>:<sha256(operationID + "\0" + output[..byteOffset])>`. A non-empty cursor
+  from another execution or an evicted prefix resets to byte `0` with `reset: true`; each page
+  is capped at `32 KiB` on a UTF-8 character boundary.

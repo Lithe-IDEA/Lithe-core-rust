@@ -32,6 +32,10 @@ pub const COMMANDS: &[&str] = &[
     workbench::REDUCE_NOTIFICATION_READ_STATE,
     workbench::NORMALIZE_WORKSPACE_SESSION,
     workbench::PLAN_WORKSPACE_SESSION_RESTORE,
+    workbench::PROJECT_WORKSPACE_QUERY,
+    workbench::CHECK_WORKSPACE_DOCUMENT,
+    workbench::FILTER_OPERATION_OUTPUT,
+    workbench::PAGE_OPERATION_OUTPUT,
 ];
 
 /// Runs one rule on an already decoded payload.
@@ -66,6 +70,10 @@ pub fn execute(command: &str, payload: Value) -> Result<Value, RuleError> {
         workbench::PLAN_WORKSPACE_SESSION_RESTORE => {
             workbench::plan_workspace_session_restore_json(payload)
         }
+        workbench::PROJECT_WORKSPACE_QUERY => workbench::project_workspace_query_json(payload),
+        workbench::CHECK_WORKSPACE_DOCUMENT => workbench::check_workspace_document_json(payload),
+        workbench::FILTER_OPERATION_OUTPUT => workbench::filter_operation_output_json(payload),
+        workbench::PAGE_OPERATION_OUTPUT => workbench::page_operation_output_json(payload),
         _ => Err(RuleError::new(
             RuleErrorCode::NotSupported,
             "Unknown rule command",

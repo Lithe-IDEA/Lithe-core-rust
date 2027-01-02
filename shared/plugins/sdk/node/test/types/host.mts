@@ -330,6 +330,9 @@ async function workspaceServices(context: WorkspaceContext) {
   if (await backend.host.supports(HOST_METHODS.workspaceRetain)) {
     await lease.dispose();
   }
+  await backend.host.diagnostics.read(context, { operationID: 'op-1', severity: 'error', limit: 20 });
+  // @ts-expect-error operationID must be a string.
+  await backend.host.diagnostics.read(context, { operationID: 42 });
   await backend.host.diagnostics.checkDocument(context, { path: 'src/a.c' });
   await backend.host.symbols.query(context, { kind: 'references', path: 'src/a.c', line: 1, column: 1 });
   await backend.host.operations.readOutput(context, { operationID: 'id', level: 'error' });
