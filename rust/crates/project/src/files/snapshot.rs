@@ -1,6 +1,7 @@
 //! Workspace snapshots and directory listings.
 
 use super::*;
+use std::ffi::{OsStr, OsString};
 
 /// Scans visible workspace entries and invalidates any stale search index.
 pub fn snapshot(request: WorkspaceSnapshotRequest) -> Result<WorkspaceSnapshotResponse, CoreError> {
@@ -86,9 +87,10 @@ pub fn list_directories(
         include_excluded: request.include_excluded,
     };
     let mut directories = Vec::new();
+    let mut folders = ListableFolders::new(&root, &rules, options);
     for relative in request.paths {
         lithe_protocol::cancellation::check()?;
-        let Some(directory) = listable_directory(&root, &relative, &rules, options) else {
+        let Some(directory) = folders.find(&relative) else {
             continue;
         };
         let listing = match tree_visible_children(&directory, &root, &rules, options) {
@@ -141,48 +143,94 @@ pub fn list_directories(
     Ok(DirectoryListingResponse { directories })
 }
 
-/// Resolves internal aliases without leaving the root, bypassing active tree filters or entering cycles.
-fn listable_directory(
-    root: &Path,
-    relative: &str,
-    rules: &VisibilityRules,
+/// Finds the folders one request lists. Folders next to each other are found in the same parent,
+/// so each parent is read once however many of its folders are listed.
+struct ListableFolders<'a> {
+    root: &'a Path,
+    rules: &'a VisibilityRules,
     options: TreeListingOptions,
-) -> Option<PathBuf> {
-    if relative.is_empty() {
-        return Some(root.to_path_buf());
-    }
-    let relative = slash_separated(relative, Platform::HOST);
-    let relative = relative.as_ref();
-    if invalid_relative_path(relative, Platform::HOST) {
-        return None;
-    }
-    let mut current = root.to_path_buf();
-    for component in relative
-        .split('/')
-        .filter(|component| !component.is_empty())
-    {
-        let entry = fs::read_dir(&current)
+    /// What each folder passed on the way holds, by name; `None` when it cannot be read.
+    entries: HashMap<PathBuf, Option<ParentFolder>>,
+    /// The folders already looked up, by their workspace-relative path.
+    found: HashMap<String, Option<PathBuf>>,
+}
+
+struct ParentFolder {
+    entries: HashMap<OsString, fs::DirEntry>,
+    /// The folder is reached through a link.
+    linked: bool,
+}
+
+impl ParentFolder {
+    fn read(path: &Path) -> Option<Self> {
+        let entries = fs::read_dir(path)
             .ok()?
             .filter_map(Result::ok)
-            .find(|entry| entry.file_name() == component)?;
-        let child = tree_visible_child(
-            entry,
+            .map(|entry| (entry.file_name(), entry))
+            .collect();
+        let linked = fs::canonicalize(path).ok()? != path;
+        Some(Self { entries, linked })
+    }
+}
+
+impl<'a> ListableFolders<'a> {
+    fn new(root: &'a Path, rules: &'a VisibilityRules, options: TreeListingOptions) -> Self {
+        Self {
             root,
             rules,
             options,
-            &mut Vec::new(),
-            fs::canonicalize(&current).ok()? != current,
-        )?;
-        if !child.is_directory {
-            return None;
-        }
-        current.push(component);
-        let metadata = fs::metadata(&current).ok()?;
-        if !metadata.is_dir() {
-            return None;
+            entries: HashMap::new(),
+            found: HashMap::new(),
         }
     }
-    Some(current)
+
+    /// Resolves internal aliases without leaving the root, bypassing active tree filters or
+    /// entering cycles.
+    fn find(&mut self, relative: &str) -> Option<PathBuf> {
+        if relative.is_empty() {
+            return Some(self.root.to_path_buf());
+        }
+        let relative = slash_separated(relative, Platform::HOST);
+        if invalid_relative_path(&relative, Platform::HOST) {
+            return None;
+        }
+        let mut current = self.root.to_path_buf();
+        let mut passed = String::new();
+        for component in relative.split('/').filter(|part| !part.is_empty()) {
+            if !passed.is_empty() {
+                passed.push('/');
+            }
+            passed.push_str(component);
+            current = match self.found.get(&passed) {
+                Some(found) => found.clone()?,
+                None => {
+                    let found = self.child(&current, component);
+                    self.found.insert(passed.clone(), found.clone());
+                    found?
+                }
+            };
+        }
+        Some(current)
+    }
+
+    /// The folder `name` in `parent`, when the tree shows it.
+    fn child(&mut self, parent: &Path, name: &str) -> Option<PathBuf> {
+        let folder = self
+            .entries
+            .entry(parent.to_path_buf())
+            .or_insert_with(|| ParentFolder::read(parent))
+            .as_ref()?;
+        let child = tree_visible_child(
+            folder.entries.get(OsStr::new(name))?.clone(),
+            self.root,
+            self.rules,
+            self.options,
+            &mut Vec::new(),
+            folder.linked,
+        )?;
+        let path = parent.join(name);
+        (child.is_directory && fs::metadata(&path).ok()?.is_dir()).then_some(path)
+    }
 }
 
 fn scan_node(
@@ -330,4 +378,48 @@ fn node_name(path: &Path) -> String {
         .and_then(|value| value.to_str())
         .unwrap_or("Workspace")
         .to_string()
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    #[test]
+    fn folders_listed_together_are_those_listed_one_by_one() {
+        let root = crate::test_support::temporary_root("list-together");
+        for folder in ["a/one/deep", "a/two", "b/one", ".git/refs"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("file.txt"), "text").unwrap();
+        }
+        let list = |paths: &[&str]| {
+            let request = serde_json::json!({"root": root, "paths": paths});
+            let listed = list_directories(serde_json::from_value(request).unwrap()).unwrap();
+            listed.directories
+        };
+        let paths = [
+            "a/one",
+            "",
+            "a/two",
+            "a/one/deep",
+            "a",
+            "a/one",
+            "missing",
+            "missing/below",
+            "a/two/file.txt",
+            "a/two/file.txt/below",
+            ".git/refs",
+            "../a",
+            "a/ONE2",
+            "b/one",
+        ];
+        let together = serde_json::to_value(list(&paths)).unwrap();
+        let single: Vec<_> = paths.iter().flat_map(|path| list(&[path])).collect();
+        assert_eq!(together, serde_json::to_value(&single).unwrap());
+        let listed: Vec<_> = single.iter().map(|folder| folder.path.as_str()).collect();
+        assert_eq!(
+            listed,
+            ["a/one", "", "a/two", "a/one/deep", "a", "a/one", "b/one"]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
