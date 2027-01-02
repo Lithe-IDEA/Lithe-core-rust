@@ -225,7 +225,7 @@ impl RuntimeSession {
         bytes: usize,
         edit_revision: u64,
         after_policy_check: &mut dyn FnMut(),
-        retry_withdrawal: bool,
+        retry_ownership: bool,
     ) -> Result<(), CoreError> {
         let Some(uri) = message.pointer("/params/uri").and_then(Value::as_str) else {
             return Ok(());
@@ -333,6 +333,18 @@ impl RuntimeSession {
                 return Ok(());
             }
             if !queue.paths_current(checked_revision) {
+                // Restart before spending a disk budget or reading a file
+                // using an invalidated ownership snapshot.
+                if retry_ownership {
+                    drop(state);
+                    return self.apply_diagnostics(
+                        message,
+                        bytes,
+                        edit_revision,
+                        &mut || {},
+                        false,
+                    );
+                }
                 if !items.is_empty() {
                     return Ok(());
                 }
@@ -397,15 +409,10 @@ impl RuntimeSession {
         {
             return Ok(());
         }
-        if retry_withdrawal
-            && open.is_none()
-            && items.is_empty()
-            && !queue.paths_current(checked_revision)
-            && queue.known_alias(uri)
-        {
+        if retry_ownership && open.is_none() && !queue.paths_current(checked_revision) {
             // A watcher can advance ownership during slow path resolution.
             // Recheck the original frame once, outside both locks. Keep its
-            // edit revision so a reopen cannot inherit the withdrawal.
+            // edit revision so a reopen cannot inherit an older report.
             drop(state);
             drop(_indexing_order);
             return self.apply_diagnostics(message, bytes, edit_revision, &mut || {}, false);

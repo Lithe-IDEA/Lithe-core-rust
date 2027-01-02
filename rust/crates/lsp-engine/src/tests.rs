@@ -8768,6 +8768,7 @@ fn buffer_withdrawal_survives_workspace_queue_and_watcher_overflow() {
         "same file",
         "in-flight same file",
         "in-flight unrelated file",
+        "in-flight update, unrelated file",
         "policy",
         "in-flight policy",
     ] {
@@ -8817,8 +8818,14 @@ fn check_buffer_withdrawal(change: &str, kind: &str) {
         vec![(buffer.to_owned(), vec!["visible".to_owned()])]
     );
     let in_flight = change.starts_with("in-flight ");
+    let update = change.contains("update");
     if in_flight {
-        queue_diagnostics(&session, &reported, json!(1), "");
+        queue_diagnostics(
+            &session,
+            &reported,
+            json!(1),
+            if update { "updated" } else { "" },
+        );
     } else {
         queue_diagnostics(&session, "untitled:barrier", Value::Null, "ignored");
     }
@@ -8834,7 +8841,7 @@ fn check_buffer_withdrawal(change: &str, kind: &str) {
     } else if change.ends_with("file") {
         session
             .workspace_files_changed(vec![WorkspaceFileChange {
-                uri: if change == "in-flight unrelated file" {
+                uri: if change.ends_with("unrelated file") {
                     "file:///workspace/another.go".to_owned()
                 } else {
                     reported.clone()
@@ -8860,12 +8867,23 @@ fn check_buffer_withdrawal(change: &str, kind: &str) {
     }
     release.send(()).unwrap();
     session.wait_for_diagnostics();
+    let expected = if update {
+        vec!["updated".to_owned()]
+    } else {
+        vec![]
+    };
     assert_eq!(
         diagnostic_events(&session),
-        vec![(buffer.to_owned(), vec![])],
+        vec![(buffer.to_owned(), expected.clone())],
         "{kind}, {change}"
     );
-    assert!(session.lock_state().unwrap().client.diagnostics[buffer].is_empty());
+    let state = session.lock_state().unwrap();
+    let actual = state.client.diagnostics[buffer]
+        .iter()
+        .map(|d| d.message.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    drop(state);
     session.stop().unwrap();
     harness.server.exit(Some(0));
     harness.await_state(LspLifecycleState::Stopped);
