@@ -94,19 +94,29 @@ impl RemoteDiagnostics {
         } else {
             message
         };
+        let withdrawal = oversized || params["diagnostics"].as_array().is_some_and(Vec::is_empty);
         if !buffer {
-            if let Some(index) = self.pending.iter().position(|item| {
-                !item.buffer && item.message.is_some() && item.uri == uri && item.version == version
-            }) {
-                self.bytes -= self.pending.remove(index).unwrap().bytes();
-            }
+            // A new report can still fail admission or be cancelled by a
+            // policy change. Preserve the preceding withdrawal until applied.
+            self.pending.retain(|item| {
+                if !item.buffer
+                    && item.message.is_some()
+                    && item.uri == uri
+                    && item.version == version
+                    && (withdrawal || !item.withdrawal)
+                {
+                    self.bytes -= item.bytes();
+                    return false;
+                }
+                true
+            });
         }
         let item = Publication {
             uri: uri.to_owned(),
             version,
             message: Some(message),
             buffer,
-            withdrawal: oversized || params["diagnostics"].as_array().is_some_and(Vec::is_empty),
+            withdrawal,
             edit_revision: self.edit_revision,
         };
         self.push(item)
@@ -447,6 +457,22 @@ mod tests {
         assert_eq!(queue.bytes, 0);
         assert!(queue.enqueue_withdrawal("file:///link"));
         assert!(queue.pop().unwrap().message.is_none());
+        assert_eq!(queue.bytes, 0);
+    }
+
+    #[test]
+    fn disk_withdrawal_survives_a_coalesced_update_and_policy_change() {
+        let mut queue = RemoteDiagnostics::default();
+        let mut value = json!({"params":{"uri":"file:///disk", "diagnostics":[]}});
+        queue.enqueue(&value, value.to_string(), None, false);
+        value["params"]["diagnostics"] = json!([{"message":"new"}]);
+        queue.enqueue(&value, value.to_string(), None, false);
+        queue.invalidate_reports();
+        let item = queue
+            .pop()
+            .expect("the earlier withdrawal must still be delivered");
+        assert!(item.withdrawal);
+        assert_eq!(item.uri, "file:///disk");
         assert_eq!(queue.bytes, 0);
     }
 

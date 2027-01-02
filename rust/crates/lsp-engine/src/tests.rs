@@ -2380,6 +2380,22 @@ fn workspace_diagnostics_capacity_allows_replacement_and_withdrawal() {
     std::fs::write(&other, "text").unwrap();
     let other = url::Url::from_file_path(other).unwrap().to_string();
     publish_diagnostics(&session, &uri, Value::Null, "first");
+    #[cfg(unix)]
+    {
+        // A new spelling cannot leave the old diagnostic visible simply
+        // because the replacement exceeds the per-file budget.
+        let link = workspace.root.join("oversized.go");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let alias = url::Url::from_file_path(link).unwrap().to_string();
+        publish_diagnostics(
+            &session,
+            &alias,
+            Value::Null,
+            &"x".repeat(MAX_WORKSPACE_DIAGNOSTIC_BYTES),
+        );
+        assert_eq!(diagnostic_events(&session), vec![(uri.clone(), vec![])]);
+        publish_diagnostics(&session, &uri, Value::Null, "first");
+    }
     {
         let mut state = session.lock_state().unwrap();
         for index in 1..MAX_WORKSPACE_DIAGNOSTIC_FILES {

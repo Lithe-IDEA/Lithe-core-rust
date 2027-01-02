@@ -282,7 +282,7 @@ impl RuntimeSession {
             && (has_buffers
                 || disk
                 || (target.is_some()
-                    && items.is_empty()
+                    && (items.is_empty() || oversized)
                     && !self.lock_state()?.workspace_diagnostics.is_empty())))
         .then(|| resolved_file_of_uri(uri))
         .flatten();
