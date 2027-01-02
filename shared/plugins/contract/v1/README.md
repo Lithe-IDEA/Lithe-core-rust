@@ -8591,6 +8591,7 @@ notifications.
 | `lithe/host/workspace/getContext` | `{ context: { contextID, generation } }` | `<context>` | `workspace.metadata` |
 | `lithe/host/workspace/getFolders` | `{ context: { contextID, generation } }` | `{ folders: [<folder>] }` | `workspace.metadata` |
 | `lithe/host/workspace/getHostPaths` | `{ context: { contextID, generation }, rootIDs?: [<rootID>] }` | `{ folders: [{ rootID, hostPath }] }` | `workspace.metadata`, as a method grant of its own |
+| `lithe/host/workspace/retain` | `{ context: { contextID, generation } }` | `{ subscriptionID }` | `workspace.metadata`, as a method grant of its own |
 | `lithe/host/tools/resolve` | `{ tool, context?: { contextID, generation } }` | `{ executable, home?, version?, environment }` | `requiresTools` in the manifest; see [Resolving a tool](#resolving-a-tool) |
 | `lithe/host/workspace/recentProjects.list` | none or `{}` | `{ capacity, defaultCapacity, entries: [<entry>] }` | `workspace.recentProjects.read`, as a method grant of its own |
 | `lithe/host/workspace/recentProjects.edit` | `{ operations: [<op>], dryRun? }` | `{ added: [<path>], removed: [<path>] }` | `workspace.recentProjects.write`, as a method grant of its own |
@@ -8690,6 +8691,27 @@ notifications.
   - The official SDKs give `path` and `hostPath` distinct types, and their
     helper that picks the path a process uses returns `path` for a `local`
     context without asking the host.
+- `workspace/retain` acquires a keepalive lease bound to one open workspace
+  context so the host does not stop the backend process for idleness while
+  the backend serves a user-enabled background listener, bridge, or tunnel
+  for that workspace.
+  - It is granted by `workspace.metadata` as a method grant of its own, not
+    with the `workspace` service: a host that does not serve it leaves it out
+    of `getCapabilities`, and the service grant alone is
+    `plugin.host.permissionDenied`. No protocol or capability version
+    changes; a host without a handler returns `plugin.host.unavailable`.
+  - Params are strictly `{ context: { contextID, generation } }`. Malformed
+    or missing `context` is `plugin.host.invalidParams`, any extra field is
+    `plugin.host.unsupportedOption`, a closed or stale context is
+    `plugin.host.contextExpired`, and exceeding the host's per-session lease
+    budget (hosts may cap active leases, for example one active lease per
+    `(session, contextID)`) is `plugin.host.limitExceeded`.
+  - It returns `{ subscriptionID }` and emits no `subscriptions/notify`
+    events. The backend releases the lease with
+    `lithe/host/subscriptions/dispose` once background work is disabled; the
+    host also releases it automatically when the named workspace context
+    closes or when the backend session ends (such as when the plugin is
+    disabled or uninstalled).
 - `stateDirectory` is private to the plugin and the workspace, outside the
   plugin package and the application bundle. Only `getContext` returns it,
   and creates it then; `listContexts` entries carry every other field and

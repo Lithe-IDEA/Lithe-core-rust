@@ -1364,9 +1364,10 @@ fn plugin_backend_is_planned_without_a_workspace_and_names_its_host_services() {
 /// A `backend` process starts without a page, its plan names the `backend`
 /// version so the host may start it on `onWorkspaceOpen`, and
 /// `workspace.metadata` grants the `workspace` host service and the
-/// `getHostPaths` method grant; a host that does not serve that method drops
-/// the grant when it starts the backend. A host that does not offer `backend`
-/// refuses the manifest instead of starting a process it would misuse.
+/// `getHostPaths` and `retain` method grants; a host that does not serve a
+/// method drops its grant when it starts the backend. A host that does not
+/// offer `backend` refuses the manifest instead of starting a process it
+/// would misuse.
 #[test]
 fn workspace_backend_is_planned_with_its_version_and_workspace_service() {
     let outcome = validate(fixture("backend-workspace.plugin.json"));
@@ -1385,7 +1386,7 @@ fn workspace_backend_is_planned_with_its_version_and_workspace_service() {
     assert_eq!(
         launch["plan"]["backend"],
         json!({
-            "hostServices": ["lithe/host/workspace/getHostPaths", "workspace"],
+            "hostServices": ["lithe/host/workspace/getHostPaths", "lithe/host/workspace/retain", "workspace"],
             "version": 0
         })
     );
@@ -1447,7 +1448,7 @@ fn build_system_backend_is_accepted_without_workspace_open_event() {
     assert_eq!(
         launch["plan"]["backend"],
         json!({
-            "hostServices": ["lithe/host/workspace/getHostPaths", "workspace"],
+            "hostServices": ["lithe/host/workspace/getHostPaths", "lithe/host/workspace/retain", "workspace"],
             "version": 0
         })
     );

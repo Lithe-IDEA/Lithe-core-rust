@@ -352,6 +352,13 @@ const WORKSPACE_GET_FOLDERS: &str = "lithe/host/workspace/getFolders";
 /// it out of the session and adding it widened no existing grant.
 const WORKSPACE_GET_HOST_PATHS: &str = "lithe/host/workspace/getHostPaths";
 
+/// Retains a workspace lease so the host keeps the backend process alive while
+/// the workspace stays open, until disposed or the context or session ends
+/// (plan API-05). `workspace.metadata` admits it as a grant of its own, not as
+/// part of the `workspace` service, so a host that does not serve it leaves it
+/// out of the session and adding it widens no existing grant.
+pub const WORKSPACE_RETAIN: &str = "lithe/host/workspace/retain";
+
 /// Reads the recent projects list and the retention capacity (plan API-05).
 /// `workspace.recentProjects.read` admits it as a grant of its own, so a host
 /// that does not serve it leaves it out of the session.
@@ -1071,15 +1078,17 @@ mod tests {
         .is_err());
     }
 
-    /// `workspace.metadata` admits `getHostPaths` as a method grant of its
-    /// own, and one request names at most 256 root IDs (plan API-40).
+    /// `workspace.metadata` admits `getHostPaths` and `retain` as method
+    /// grants of their own, and one `getHostPaths` request names at most 256
+    /// root IDs (plan API-40, API-05).
     #[test]
     fn host_paths_are_a_method_grant_with_bounded_root_ids() {
         assert_eq!(
             methods_for_permission("workspace.metadata"),
-            [WORKSPACE_GET_HOST_PATHS]
+            [WORKSPACE_GET_HOST_PATHS, WORKSPACE_RETAIN]
         );
         assert!(is_host_grant(WORKSPACE_GET_HOST_PATHS));
+        assert!(is_host_grant(WORKSPACE_RETAIN));
         let granted = BTreeSet::from([
             HOST_SERVICE_WORKSPACE.to_string(),
             WORKSPACE_GET_HOST_PATHS.to_string(),
@@ -1113,6 +1122,72 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!(WORKSPACE_GET_HOST_PATHS)));
+    }
+
+    /// `workspace/retain` is granted by `workspace.metadata` as its own method
+    /// grant, routes to `workspace`, and takes only `{ context }` (plan API-05).
+    #[test]
+    fn workspace_retain_is_a_method_grant_with_context_only() {
+        let context = json!({ "contextID": "w-3f2a", "generation": 2 });
+        let service_only = BTreeSet::from([HOST_SERVICE_WORKSPACE.to_string()]);
+        assert_eq!(
+            host_request(
+                WORKSPACE_RETAIN,
+                Some(&json!({ "context": context })),
+                Some(0),
+                &service_only,
+            )
+            .unwrap_err()
+            .code,
+            codes::HOST_PERMISSION_DENIED
+        );
+        assert!(!capabilities_answer(0, &service_only)
+            .to_string()
+            .contains(WORKSPACE_RETAIN));
+
+        let granted = BTreeSet::from([
+            HOST_SERVICE_WORKSPACE.to_string(),
+            WORKSPACE_RETAIN.to_string(),
+        ]);
+        assert!(
+            capabilities_answer(0, &granted)["services"][HOST_SERVICE_WORKSPACE]["methods"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(WORKSPACE_RETAIN))
+        );
+        assert_eq!(
+            host_request(
+                WORKSPACE_RETAIN,
+                Some(&json!({ "context": context })),
+                Some(0),
+                &granted,
+            ),
+            Ok(HostRoute::Forward(HOST_SERVICE_WORKSPACE))
+        );
+        for invalid in [
+            json!({}),
+            json!({ "context": { "contextID": "w-3f2a" } }),
+            json!({ "context": { "contextID": "../bad", "generation": 1 } }),
+            json!({ "context": { "contextID": "w-3f2a", "generation": 0 } }),
+        ] {
+            let refusal = host_request(WORKSPACE_RETAIN, Some(&invalid), Some(0), &granted)
+                .expect_err("invalid retain params must fail");
+            assert_eq!(refusal.code, codes::HOST_INVALID_PARAMS, "{invalid}");
+            assert_eq!(refusal.rpc_code, -32602, "{invalid}");
+        }
+        let refusal = host_request(
+            WORKSPACE_RETAIN,
+            Some(&json!({ "context": context, "reason": "mcp" })),
+            Some(0),
+            &granted,
+        )
+        .expect_err("unknown retain option must fail");
+        assert_eq!(refusal.code, codes::HOST_UNSUPPORTED_OPTION);
+        assert_eq!(
+            refusal.rpc_code,
+            host_rpc_code(codes::HOST_UNSUPPORTED_OPTION)
+        );
+        assert_eq!(refusal.details, Some(json!({ "option": "reason" })));
     }
 
     /// The recent projects methods are grants of their own (plan API-05):

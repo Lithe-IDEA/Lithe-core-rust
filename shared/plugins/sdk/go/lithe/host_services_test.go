@@ -1528,6 +1528,28 @@ func TestWorkspaceRegisterSearchProviderAndDispose(t *testing.T) {
 	s.close()
 }
 
+func TestWorkspaceRetainAndDispose(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	host := backend.Handle().Host()
+	s := startSession(t, backend, []any{0})
+	retaining := background(func() (*lithe.Subscription, error) {
+		return host.Workspace().Retain(testContext())
+	})
+	req := s.take("lithe/host/workspace/retain")
+	eq(t, req["params"], `{"context":{"contextID":"w1","generation":2}}`)
+	s.reply(req, map[string]any{"subscriptionID": "lease-1"})
+	result := done(t, retaining)
+	must(t, result.err)
+	disposing := background(func() (struct{}, error) {
+		return struct{}{}, result.value.Dispose()
+	})
+	dispose := s.take("lithe/host/subscriptions/dispose")
+	eq(t, dispose["params"], `{"subscriptionID":"lease-1"}`)
+	s.reply(dispose, nil)
+	must(t, done(t, disposing).err)
+	s.close()
+}
+
 func TestDocumentCheckUsesCurrentContext(t *testing.T) {
 	backend := lithe.NewBackend("test-backend")
 	s := startSession(t, backend, []any{0})

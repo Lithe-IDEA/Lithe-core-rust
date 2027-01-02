@@ -316,6 +316,13 @@ export function createHost(channel, callSignal, parentOperationId) {
           undefined,
           options,
         ),
+      retain: async (context, options) =>
+        subscribe(
+          HOST_METHODS.workspaceRetain,
+          { context: contextReference(context) },
+          undefined,
+          options,
+        ),
 
       listContexts: async (options) => request(HOST_METHODS.workspaceListContexts, {}, options),
       getContext: async (context, options) =>

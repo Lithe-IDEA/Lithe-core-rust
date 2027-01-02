@@ -2,6 +2,7 @@
 import {
   createBackend,
   HOST_ERRORS,
+  HOST_METHODS,
   HostError,
   HostPath,
   type ContextReference,
@@ -325,6 +326,10 @@ void runConfigs;
 void remoteRoots;
 
 async function workspaceServices(context: WorkspaceContext) {
+  const lease: Subscription = await backend.host.workspace.retain(context);
+  if (await backend.host.supports(HOST_METHODS.workspaceRetain)) {
+    await lease.dispose();
+  }
   await backend.host.diagnostics.checkDocument(context, { path: 'src/a.c' });
   await backend.host.symbols.query(context, { kind: 'references', path: 'src/a.c', line: 1, column: 1 });
   await backend.host.operations.readOutput(context, { operationID: 'id', level: 'error' });

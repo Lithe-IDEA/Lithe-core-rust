@@ -1330,6 +1330,26 @@ class HostTest {
     }
 
     @Test
+    void workspaceRetainAcquiresAndDisposesSubscription() {
+        Backend backend = Backend.create(null, null);
+        TestHost host = session(backend);
+        try {
+            CompletableFuture<Host.Subscription> retaining = backend.host().workspace().retain(CONTEXT);
+            Map<String, Object> req = nextRequest(host, Protocol.HOST_WORKSPACE_RETAIN);
+            assertEquals(map("context", CONTEXT), req.get("params"));
+            host.send(map("id", req.get("id"), "result", map("subscriptionID", "lease-1")));
+            Host.Subscription subscription = value(retaining);
+            CompletableFuture<Void> disposing = subscription.dispose();
+            Map<String, Object> dispose = nextRequest(host, Protocol.HOST_SUBSCRIPTIONS_DISPOSE);
+            assertEquals(map("subscriptionID", "lease-1"), dispose.get("params"));
+            host.send(map("id", dispose.get("id"), "result", null));
+            value(disposing);
+        } finally {
+            host.close();
+        }
+    }
+
+    @Test
     void runEnsureConfigurationSendsScopedRequest() {
         Backend backend = Backend.create(null, null);
         TestHost host = session(backend);

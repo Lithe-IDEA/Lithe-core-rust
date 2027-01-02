@@ -649,6 +649,12 @@ pub(crate) const HOST_METHODS: &[HostMethod] = &[
         params: HostParams::HostPaths,
     },
     HostMethod {
+        method: WORKSPACE_RETAIN,
+        service: HOST_SERVICE_WORKSPACE,
+        permission: Some("workspace.metadata"),
+        params: HostParams::Context,
+    },
+    HostMethod {
         method: "lithe/host/workspace/readDirectory",
         service: "workspace",
         permission: Some("workspace.files.read"),

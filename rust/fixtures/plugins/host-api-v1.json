@@ -65,6 +65,16 @@
       "expected": { "allowed": true }
     },
     {
+      "name": "metadata grant alone does not grant workspace retain",
+      "input": { "method": "lithe/host/workspace/retain", "service": "workspace", "grants": ["workspace"] },
+      "expected": { "allowed": false, "code": "plugin.host.permissionDenied" }
+    },
+    {
+      "name": "the workspace-retain grant admits workspace retain",
+      "input": { "method": "lithe/host/workspace/retain", "service": "workspace", "grants": ["workspace", "lithe/host/workspace/retain"] },
+      "expected": { "allowed": true }
+    },
+    {
       "name": "a read grant does not grant file changes",
       "input": { "method": "lithe/host/workspace/create", "service": "workspace", "grants": ["workspace", "lithe/host/workspace/readFile"] },
       "expected": { "allowed": false, "code": "plugin.host.permissionDenied" }

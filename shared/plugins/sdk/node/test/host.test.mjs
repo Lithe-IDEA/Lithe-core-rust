@@ -1095,6 +1095,24 @@ test('workspace.registerSearchProvider registers a provider and disposes its sub
   }
 });
 
+test('workspace.retain acquires a workspace lease and disposes its subscription', async () => {
+  const { backend, host } = await session();
+  try {
+    const retaining = backend.host.workspace.retain(CONTEXT);
+    const req = await nextRequest(host, 'lithe/host/workspace/retain');
+    assert.deepEqual(req.params, { context: CONTEXT });
+    host.send({ id: req.id, result: { subscriptionID: 'lease-1' } });
+    const subscription = await retaining;
+    const disposing = subscription.dispose();
+    const dispose = await nextRequest(host, 'lithe/host/subscriptions/dispose');
+    assert.deepEqual(dispose.params, { subscriptionID: 'lease-1' });
+    host.send({ id: dispose.id, result: null });
+    await disposing;
+  } finally {
+    await host.close();
+  }
+});
+
 test('workspace services attach only the current context reference', async () => {
   const { backend, host } = await session();
   for (const [name, params] of [

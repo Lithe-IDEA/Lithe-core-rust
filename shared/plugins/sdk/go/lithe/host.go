@@ -1031,6 +1031,15 @@ func (w *Workspace) GetFolders(context WorkspaceContext) (json.RawMessage, error
 	return w.host.scoped(methodGetFolders, context, nil)
 }
 
+// Retain acquires a workspace lease so the host keeps the backend alive across
+// idle periods while the workspace remains open, until Dispose is called or
+// the context or session ends. It needs the workspace.metadata permission, as
+// a method grant of its own, so check Supports("lithe/host/workspace/retain")
+// first.
+func (w *Workspace) Retain(context WorkspaceContext) (*Subscription, error) {
+	return w.host.subscribe(methodWorkspaceRetain, map[string]any{"context": context.toValue()})
+}
+
 // HostPath is an absolute path on the remote host of a remote context, read
 // with [Workspace.GetHostPaths]. It is not a path on this machine: give it
 // only to a process that runs on that host, never to os, filepath or exec

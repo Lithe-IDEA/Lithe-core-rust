@@ -147,6 +147,7 @@
 | API-05 | `workspace/getContext` | 0（远程上下文的 `authority` 新增 `platform`） | 2026-11-21 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
 | API-05 | `workspace/getContext` | 0（上下文新增可选 `trusted`） | 2026-12-24 | [#405](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/405) |
 | API-05 | `workspace/getFolders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
+| API-05 | `workspace/retain` | 0 | 待合入 | [#457](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/457) |
 | API-05 | `workspace/setDirectoryTypes` | 0 | 2026-11-27 | [#215](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/215) |
 | API-05 | `workspace/setDirectoryMarks` | 0 | 2026-11-27 | [#215](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/215) |
 | API-05 | `workspace/setDirectoryMarks` | 0（接受内建 `package` role） | 2026-12-02 | [#250](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/250) |
@@ -312,6 +313,12 @@
 | — | `keymapImport/readChunk` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 
 ## 时间线（新的在上）
+
+### 2027-01-02
+
+| PR | 修改人 | API 编号 | 协议 / 能力 | 改动 |
+| --- | --- | --- | --- | --- |
+| [#457](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/457) | [@Mucheen](https://github.com/Mucheen) | API-05 | `litheFunctions` 0 内的补充（无版本升版） | 新增宿主方法 [`workspace/retain`](../contract/v1/README.md#workspace-contexts-and-capability-discovery)（复用现有权限 `workspace.metadata`，单独方法授权，不新增清单权限或提升任何系统版本）：插件后端为指定工作区上下文申请保活租约（参数仅 `{context}`），返回 `{subscriptionID}`，在工作区保持打开期间阻止宿主因闲置回收后端；不产生 `subscriptions/notify` 事件，经现有 `subscriptions/dispose`、工作区关闭或会话结束自动释放。复用既有错误码，不新增；契约 README、fixture、API 总表中英、指南与 Rust/Go/Node/Java 四语官方 SDK 同 PR 补齐。 |
 
 ### 2026-12-27
 

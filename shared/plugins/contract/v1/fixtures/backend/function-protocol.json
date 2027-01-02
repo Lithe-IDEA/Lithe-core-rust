@@ -510,6 +510,38 @@
       "expected": { "forward": "subscriptions" }
     },
     {
+      "name": "workspace retain is forwarded when its own grant is held",
+      "version": 0,
+      "hostServices": ["lithe/host/workspace/retain"],
+      "method": "lithe/host/workspace/retain",
+      "params": { "context": { "contextID": "w-3f2a", "generation": 2 } },
+      "expected": { "forward": "workspace" }
+    },
+    {
+      "name": "workspace retain is not covered by the aggregate workspace service grant",
+      "version": 0,
+      "hostServices": ["workspace"],
+      "method": "lithe/host/workspace/retain",
+      "params": { "context": { "contextID": "w-3f2a", "generation": 2 } },
+      "expected": { "rpcCode": -32010, "code": "plugin.host.permissionDenied" }
+    },
+    {
+      "name": "workspace retain requires a well-formed context reference",
+      "version": 0,
+      "hostServices": ["lithe/host/workspace/retain"],
+      "method": "lithe/host/workspace/retain",
+      "params": {},
+      "expected": { "rpcCode": -32602, "code": "plugin.host.invalidParams" }
+    },
+    {
+      "name": "workspace retain rejects unknown options",
+      "version": 0,
+      "hostServices": ["lithe/host/workspace/retain"],
+      "method": "lithe/host/workspace/retain",
+      "params": { "context": { "contextID": "w-3f2a", "generation": 2 }, "reason": "listener" },
+      "expected": { "rpcCode": -32018, "code": "plugin.host.unsupportedOption", "details": { "option": "reason" } }
+    },
+    {
       "name": "disposing needs a subscription ID",
       "version": 0,
       "hostServices": [],
