@@ -165,8 +165,8 @@ fn started_subcommands(events: &[Value]) -> Vec<String> {
 
 /// Each Git process costs tens of milliseconds to start on Windows, and the status is read
 /// again on every change of the working tree (#2864 of Lithe-IDEA). The branch and its tracking
-/// counts come from the status process itself, so a repository without untracked directories
-/// is read with two processes.
+/// counts and the repository root come from the status process itself, so a repository without
+/// untracked directories is read with a single process.
 #[test]
 fn git_status_reads_the_branch_and_tracking_counts_with_the_status() {
     let repo = repository("workspace-status-processes");
@@ -177,11 +177,7 @@ fn git_status_reads_the_branch_and_tracking_counts_with_the_status() {
 
     let user = json!({"consoleQueries": ["checks"], "source": "user"});
     let events = reported_queries(&repo.0, "git.status", user);
-    assert_eq!(
-        started_subcommands(&events),
-        ["rev-parse", "status"],
-        "{events:?}"
-    );
+    assert_eq!(started_subcommands(&events), ["status"], "{events:?}");
 }
 
 /// The branch and the tracking counts keep their meaning in every state a checkout can be in.

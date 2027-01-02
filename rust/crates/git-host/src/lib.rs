@@ -446,6 +446,8 @@ mod platform {
     use std::os::unix::process::CommandExt;
     use std::process::{ChildStderr, ChildStdout, Stdio};
 
+    const FIRST_EXIT_WAIT: Duration = Duration::from_micros(50);
+
     pub struct OwnedChild {
         child: Child,
         group: Group,
@@ -519,6 +521,8 @@ mod platform {
         stderr: ChildStderr,
         stdout_eof: bool,
         stderr_eof: bool,
+        /// Next wait for a child that closed its pipes but is not reaped yet.
+        exit_wait: Duration,
     }
 
     pub fn spawn(
@@ -546,6 +550,7 @@ mod platform {
             stderr,
             stdout_eof: false,
             stderr_eof: false,
+            exit_wait: FIRST_EXIT_WAIT,
         })
     }
 
@@ -582,10 +587,19 @@ mod platform {
         }
 
         pub fn wait_for_events(
-            &self,
+            &mut self,
             _watch_process: bool,
             drain_remaining: Option<Duration>,
         ) -> io::Result<()> {
+            if self.pipes_eof() {
+                // An exiting child closes its pipes just before it can be reaped, and
+                // no descriptor is left to wake the poll below. Waiting a whole poll
+                // interval here would add it to nearly every command, so start short
+                // and back off for a child that keeps running without its pipes.
+                std::thread::sleep(self.exit_wait);
+                self.exit_wait = (self.exit_wait * 2).min(POLL_INTERVAL);
+                return Ok(());
+            }
             fn descriptor(pipe: Option<&impl AsRawFd>) -> libc::pollfd {
                 libc::pollfd {
                     fd: pipe.map_or(-1, AsRawFd::as_raw_fd),

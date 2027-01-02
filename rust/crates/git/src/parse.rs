@@ -2,14 +2,24 @@
 
 use super::*;
 
+/// The `for-each-ref` columns [`parse_reference`] reads. `%(refname:short)` is left out:
+/// Git checks each name for ambiguity, which costs several file lookups per ref.
+pub(crate) const REFERENCE_FORMAT: &str = "%(refname)\t%(HEAD)\t%(upstream:short)\t\
+%(upstream:track,nobracket)\t%(objecttype)\t%(*objecttype)\t%(symref)";
+
 pub(crate) fn parse_reference(line: &str) -> Option<GitReferenceResponse> {
     let columns = line.split('\t').collect::<Vec<_>>();
-    if columns.len() < 8 || columns[1].ends_with("/HEAD") {
+    if columns.len() < 7 {
+        return None;
+    }
+    // A remote's HEAD is an alias of its default branch, not a branch of its own.
+    let is_remote_name = columns[0].starts_with("refs/remotes/");
+    if is_remote_name && columns[0].ends_with("/HEAD") && !columns[6].is_empty() {
         return None;
     }
     let kind = if columns[0].starts_with("refs/heads/") {
         "local"
-    } else if columns[0].starts_with("refs/remotes/") {
+    } else if is_remote_name {
         "remote"
     } else {
         "tag"
@@ -20,21 +30,20 @@ pub(crate) fn parse_reference(line: &str) -> Option<GitReferenceResponse> {
         "tag" => columns[0].strip_prefix("refs/tags/"),
         _ => None,
     }?;
-    let upstream_short_name = (!columns[3].is_empty()).then(|| columns[3].to_string());
+    let upstream_short_name = (!columns[2].is_empty()).then(|| columns[2].to_string());
     let (ahead, behind) = if kind == "local" && upstream_short_name.is_some() {
-        parse_tracking_counts(columns.get(5).copied().unwrap_or_default())
+        parse_tracking_counts(columns[3])
     } else {
         (0, 0)
     };
     Some(GitReferenceResponse {
         full_name: columns[0].to_string(),
-        // `%(refname:short)` deliberately adds `heads/` or `tags/` when
-        // namespaces collide. The typed contract keeps identity in
-        // `fullName` and always exposes the namespace-relative short name.
+        // The typed contract keeps identity in `fullName` and always exposes
+        // the namespace-relative short name, even when namespaces collide.
         short_name: short_name.to_string(),
         kind: kind.to_string(),
-        peels_to_commit: kind != "tag" || columns[6] == "commit" || columns[7] == "commit",
-        is_current: columns[2].trim() == "*",
+        peels_to_commit: kind != "tag" || columns[4] == "commit" || columns[5] == "commit",
+        is_current: columns[1].trim() == "*",
         upstream_short_name,
         ahead,
         behind,

@@ -467,3 +467,35 @@ fn rollback_does_not_parse_a_rename_source_as_an_untracked_status_record() {
     );
     assert!(!repository.0.join("renamed.txt").exists());
 }
+
+#[test]
+fn status_from_a_folder_inside_the_repository_lists_the_whole_repository() {
+    let repository = Repository::new("status-nested-folder");
+    repository.write("apps/editor/main.rs", "main\n");
+    repository.write("other/new.txt", "new\n");
+    let paths = |root: &std::path::Path| {
+        let status = data("git.status", json!({"root": root}));
+        let mut paths = entries(&status["changes"])
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect::<Vec<_>>();
+        paths.sort();
+        (paths, status["repositoryRoot"].clone())
+    };
+    let (from_root, root) = paths(&repository.0);
+    let (from_folder, outer) = paths(&repository.0.join("apps/editor"));
+    assert!(from_root.contains(&"apps/editor/main.rs".to_string()));
+    assert_eq!(from_folder, from_root);
+    assert_eq!(root, ".");
+    assert_ne!(outer, ".");
+}
+
+#[test]
+fn status_outside_a_repository_answers_without_one() {
+    let folder = temporary_root("status-outside");
+    std::fs::create_dir_all(&folder).unwrap();
+    let status = data("git.status", json!({"root": folder}));
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(status["repositoryRoot"].is_null(), "{status}");
+    assert_eq!(status["changes"], json!([]));
+}

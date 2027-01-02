@@ -21,6 +21,14 @@ pub(crate) enum GitRepositoryScope {
     RepositoryRoot,
 }
 
+/// What Git's setup records say about the repository of one invocation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GitRepositorySetup {
+    pub(crate) scope: GitRepositoryScope,
+    /// The top level of the working tree, if the records name it literally.
+    pub(crate) worktree: Option<String>,
+}
+
 type IndexStdout<'a> = &'a mut dyn FnMut(&[u8]);
 
 #[derive(Default)]
@@ -31,7 +39,7 @@ pub(super) struct CaptureOptions<'a> {
     pub(super) environment: &'a [(String, String)],
     pub(super) visible: bool,
     pub(super) suppress_invocation: bool,
-    pub(super) repository_scope: Option<&'a mut GitRepositoryScope>,
+    pub(super) repository_setup: Option<&'a mut GitRepositorySetup>,
     /// An index consumer expects an empty NUL field after successful output.
     pub(super) index_stdout: Option<IndexStdout<'a>>,
 }
@@ -391,22 +399,22 @@ pub(super) fn command_config_bool(root: &str, key: &str) -> Result<Option<bool>,
 
 /// Captures a read-only query and Git's setup for that same invocation.
 pub(crate) fn capture_git_with_repository_setup(
-    root: &str,
+    directory: &Path,
     arguments: &[String],
-) -> Result<(GitProcessOutput, GitRepositoryScope), CoreError> {
-    let mut scope = GitRepositoryScope::Unverified;
+) -> Result<(GitProcessOutput, GitRepositorySetup), CoreError> {
+    let mut setup = GitRepositorySetup::default();
     let attempt = capture_git_attempt_at(
-        Path::new(root),
+        directory,
         arguments,
         None,
         CaptureOptions {
             disable_optional_locks: true,
             environment: &[("GIT_TRACE_SETUP".into(), "1".into())],
-            repository_scope: Some(&mut scope),
+            repository_setup: Some(&mut setup),
             ..CaptureOptions::default()
         },
     )?;
-    Ok((attempt.output, scope))
+    Ok((attempt.output, setup))
 }
 
 /// Feeds raw NUL-delimited Git stdout and an empty field confirming completion.
@@ -700,7 +708,7 @@ fn capture_local_git_process(
                     return;
                 }
             }
-            if options.repository_scope.is_none()
+            if options.repository_setup.is_none()
                 || matches!(stream, lithe_git_host::Stream::Stdout)
             {
                 if let Some(invocation) = invocation.borrow_mut().as_mut() {
@@ -736,7 +744,7 @@ fn capture_local_git_process(
     let mut invocation = invocation.into_inner();
     let stderr = finish_repository_setup(
         output.stderr,
-        options.repository_scope.as_deref_mut(),
+        options.repository_setup.as_deref_mut(),
         invocation.as_mut(),
     );
     trace.observe(exit_code, &stderr);
@@ -773,14 +781,14 @@ fn capture_local_git_process(
 /// be removed. Keep the remaining bytes for the console, trace and error details.
 pub(super) fn finish_repository_setup(
     stderr: Vec<u8>,
-    scope: Option<&mut GitRepositoryScope>,
+    setup: Option<&mut GitRepositorySetup>,
     invocation: Option<&mut execution_events::Invocation>,
 ) -> Vec<u8> {
-    let Some(scope) = scope else {
+    let Some(setup) = setup else {
         return stderr;
     };
-    let (observed_scope, diagnostics) = separate_repository_setup(&stderr);
-    *scope = observed_scope;
+    let (observed, diagnostics) = separate_repository_setup(&stderr);
+    *setup = observed;
     if let Some(invocation) = invocation {
         for line in diagnostics.split_inclusive(|&byte| byte == b'\n') {
             invocation.output(lithe_git_host::Stream::Stderr, line);
@@ -789,17 +797,17 @@ pub(super) fn finish_repository_setup(
     diagnostics
 }
 
-fn separate_repository_setup(stderr: &[u8]) -> (GitRepositoryScope, Vec<u8>) {
+fn separate_repository_setup(stderr: &[u8]) -> (GitRepositorySetup, Vec<u8>) {
     match repository_setup_block(stderr) {
-        Some((scope, diagnostics)) if repository_setup_block(diagnostics).is_none() => {
-            (scope, diagnostics.to_vec())
+        Some((setup, diagnostics)) if repository_setup_block(diagnostics).is_none() => {
+            (setup, diagnostics.to_vec())
         }
         // Missing or repeated startup records do not establish which setup owns the output.
-        _ => (GitRepositoryScope::Unverified, stderr.to_vec()),
+        _ => (GitRepositorySetup::default(), stderr.to_vec()),
     }
 }
 
-fn repository_setup_block(stderr: &[u8]) -> Option<(GitRepositoryScope, &[u8])> {
+fn repository_setup_block(stderr: &[u8]) -> Option<(GitRepositorySetup, &[u8])> {
     // Git writes these five records at startup from consecutive lines of trace.c.
     // Once they end, Git diagnostics may contain arbitrary text, including trace-like lines.
     const FIELDS: &[&[u8]] = &[
@@ -812,7 +820,7 @@ fn repository_setup_block(stderr: &[u8]) -> Option<(GitRepositoryScope, &[u8])> 
     let mut records = stderr.split_inclusive(|&byte| byte == b'\n');
     let mut previous: Option<(&[u8], u32)> = None;
     let mut consumed = 0;
-    let mut scope = GitRepositoryScope::Unverified;
+    let mut setup = GitRepositorySetup::default();
     for &field in FIELDS {
         let record = records.next()?;
         let (source, number, value) = setup_trace_field(record, field)?;
@@ -822,12 +830,17 @@ fn repository_setup_block(stderr: &[u8]) -> Option<(GitRepositoryScope, &[u8])> 
             return None;
         }
         if field == b"prefix: " && value == b"(null)" {
-            scope = GitRepositoryScope::RepositoryRoot;
+            setup.scope = GitRepositoryScope::RepositoryRoot;
+        }
+        // Git escapes line breaks and backslashes in this record; only a path without
+        // either is known to be spelled as it is.
+        if field == b"worktree: " && value != b"(null)" && !value.contains(&b'\\') {
+            setup.worktree = std::str::from_utf8(value).ok().map(str::to_string);
         }
         previous = Some((source, number));
         consumed += record.len();
     }
-    Some((scope, &stderr[consumed..]))
+    Some((setup, &stderr[consumed..]))
 }
 
 fn valid_setup_value(field: &[u8], value: &[u8]) -> bool {
@@ -1084,19 +1097,39 @@ mod repository_setup_tests {
         "21:57:39.977520 trace.c:391             setup: prefix: (null)\n",
     );
 
+    fn setup(scope: GitRepositoryScope, worktree: Option<&str>) -> GitRepositorySetup {
+        GitRepositorySetup {
+            scope,
+            worktree: worktree.map(str::to_string),
+        }
+    }
+
     #[test]
     fn complete_git_setup_proves_the_repository_root() {
         let windows = APPLE_SETUP
             .replace("trace.c", "C:\\build path\\trace.c")
             .replace("/repo", "C:/code/repo")
             .replace('\n', "\r\n");
-        for trace in [APPLE_SETUP, MINIMUM_BARE_SETUP, windows.as_str()] {
+        for (trace, worktree) in [
+            (APPLE_SETUP, Some("/repo")),
+            (MINIMUM_BARE_SETUP, None),
+            (windows.as_str(), Some("C:/code/repo")),
+        ] {
             assert_eq!(
                 separate_repository_setup(trace.as_bytes()),
-                (GitRepositoryScope::RepositoryRoot, Vec::new()),
+                (
+                    setup(GitRepositoryScope::RepositoryRoot, worktree),
+                    Vec::new()
+                ),
                 "{trace:?}"
             );
         }
+        // An escaped line break would name another directory.
+        let escaped = APPLE_SETUP.replace("worktree: /repo", r"worktree: /line\nbreak");
+        assert_eq!(
+            separate_repository_setup(escaped.as_bytes()).0.worktree,
+            None
+        );
     }
 
     #[test]
@@ -1106,7 +1139,10 @@ mod repository_setup_tests {
         let stderr = format!("{trace}{warning}");
         assert_eq!(
             separate_repository_setup(stderr.as_bytes()),
-            (GitRepositoryScope::Unverified, warning.as_bytes().to_vec())
+            (
+                setup(GitRepositoryScope::Unverified, Some("/repo")),
+                warning.as_bytes().to_vec()
+            )
         );
     }
 
@@ -1139,7 +1175,7 @@ mod repository_setup_tests {
         ] {
             assert_eq!(
                 separate_repository_setup(stderr.as_bytes()),
-                (GitRepositoryScope::Unverified, stderr.as_bytes().to_vec()),
+                (GitRepositorySetup::default(), stderr.as_bytes().to_vec()),
                 "{stderr:?}"
             );
         }
@@ -1157,7 +1193,10 @@ mod repository_setup_tests {
         let stderr = [APPLE_SETUP.as_bytes(), &diagnostics].concat();
         assert_eq!(
             separate_repository_setup(&stderr),
-            (GitRepositoryScope::RepositoryRoot, diagnostics)
+            (
+                setup(GitRepositoryScope::RepositoryRoot, Some("/repo")),
+                diagnostics
+            )
         );
     }
 }
