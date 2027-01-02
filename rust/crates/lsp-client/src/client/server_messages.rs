@@ -31,47 +31,9 @@ pub fn client_apply_server_message_for_plugin(
         match method {
             "textDocument/publishDiagnostics" => {
                 if let Some(params) = message.get("params") {
-                    let uri = params
-                        .get("uri")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    validate_uri(uri)?;
-                    // Servers may re-encode the URIs they echo back (VS Code's
-                    // URI library writes `d%3A` for a Windows drive while this
-                    // host opened the document as `d:`), so a raw map lookup
-                    // silently drops every published diagnostic on Windows.
-                    // Match through the normalized form and publish under the
-                    // document's own canonical URI.
-                    let document = open_document_for_server_uri(&state.open_documents, uri);
-                    let Some(document) = document else {
-                        return Ok(client_response(state, responses, events));
-                    };
-                    let document_uri = document.uri.clone();
-                    let version = params.get("version").and_then(Value::as_i64);
-                    if version.is_some_and(|version| version != document.version) {
-                        return Ok(client_response(state, responses, events));
+                    if let Some(event) = client_apply_diagnostics(&mut state, params, None)? {
+                        events.push(event);
                     }
-                    let diagnostics = parse_diagnostics(params.get("diagnostics"));
-                    state
-                        .diagnostics
-                        .insert(document_uri.clone(), diagnostics.clone());
-                    if let Some(version) = version {
-                        state
-                            .diagnostic_versions
-                            .insert(document_uri.clone(), version);
-                    } else {
-                        state.diagnostic_versions.remove(&document_uri);
-                    }
-                    events.push(LspClientEvent {
-                        kind: "diagnostics".to_string(),
-                        request_id: None,
-                        method: None,
-                        uri: Some(document_uri),
-                        version,
-                        diagnostics: Some(diagnostics),
-                        result: None,
-                        error: None,
-                    });
                 }
             }
             "client/registerCapability" => {
@@ -615,6 +577,72 @@ pub fn client_apply_server_message_for_plugin(
     Ok(client_response(state, responses, events))
 }
 
+/// Applies a publication to the current buffer or a workspace file authorized by
+/// the engine. Only open buffers have verifiable versions. Disk reports travel
+/// in events so cloning the client for every request never copies the project.
+pub fn client_apply_diagnostics(
+    state: &mut LspClientState,
+    params: &Value,
+    workspace_uri: Option<&str>,
+) -> Result<Option<LspClientEvent>, CoreError> {
+    let uri = params
+        .get("uri")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    validate_uri(uri)?;
+    if state.shutdown_requested || !params["diagnostics"].is_array() {
+        return Ok(None);
+    }
+    let version = params["version"].as_i64();
+    if version.is_none() && !params["version"].is_null() {
+        return Ok(None);
+    }
+    let document = open_document_for_server_uri(&state.open_documents, uri);
+    let document_uri = match (document, workspace_uri) {
+        (Some(doc), _) if version.is_none_or(|v| v == doc.version) => doc.uri.clone(),
+        (None, Some(uri)) if version.is_none() && !state.open_documents.contains_key(uri) => {
+            uri.to_string()
+        }
+        _ => return Ok(None),
+    };
+    let mut diagnostics = parse_diagnostics(params.get("diagnostics"));
+    if document.is_some() {
+        state
+            .diagnostics
+            .insert(document_uri.clone(), diagnostics.clone());
+        if let Some(version) = version {
+            state
+                .diagnostic_versions
+                .insert(document_uri.clone(), version);
+        } else {
+            state.diagnostic_versions.remove(&document_uri);
+        }
+    } else {
+        // Only this file was authorized. A related location in another file
+        // has no such grant. Reject malformed entries before sending the batch.
+        diagnostics.retain_mut(|item| {
+            item.related_information
+                .retain(|info| info.location.uri == document_uri);
+            let (start, end) = (&item.range.start, &item.range.end);
+            !item.message.is_empty()
+                && start.line >= 0
+                && start.utf16_column >= 0
+                && end.utf16_column >= 0
+                && (start.line, start.utf16_column) <= (end.line, end.utf16_column)
+        });
+    }
+    Ok(Some(LspClientEvent {
+        kind: "diagnostics".to_string(),
+        request_id: None,
+        method: None,
+        uri: Some(document_uri),
+        version,
+        diagnostics: Some(diagnostics),
+        result: None,
+        error: None,
+    }))
+}
+
 /// Resolves a server-published document URI against the client's open
 /// documents, tolerating URI re-encoding differences.
 ///
@@ -624,7 +652,7 @@ pub fn client_apply_server_message_for_plugin(
 /// lowercases the drive letter. A raw map lookup therefore misses even though
 /// the document is open. Comparison preserves URI component boundaries and
 /// folds the Windows drive letter while keeping Unix paths case-sensitive.
-pub(super) fn open_document_for_server_uri<'a>(
+pub fn open_document_for_server_uri<'a>(
     documents: &'a std::collections::BTreeMap<String, LspClientDocument>,
     uri: &str,
 ) -> Option<&'a LspClientDocument> {

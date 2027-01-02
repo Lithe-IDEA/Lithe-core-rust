@@ -18,6 +18,16 @@ verification scripts are the executable source of boundary checks.
 - Every asynchronous operation exposes `idle`, `loading`, `ready`, and `failed` outcomes.
 - Failures contain a stable `code` and user-facing `message`; platform details belong in `details`.
 
+## Workspace execution queries
+
+For [workspace services](../../shared/plugins/contract/v1/README.md#workspace-diagnostics-navigation-and-executions),
+the native owner checks the live context and permissions, snapshots immutable
+build rows or completed console lines and waits for launch or completion events.
+Core selects the wait mode and projects pages, filters and cursors through
+[plugins.workflow](rust-core-api.md#plugin-workflow-projections-pluginsworkflow).
+An execution keeps its identity across appends. The first retained line sequence
+advances on eviction or clear, invalidating cursors even for repeated text.
+
 ## Commands for packaged build providers
 
 Core validates the manifest and lists each required helper separately in

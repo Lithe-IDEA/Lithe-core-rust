@@ -4,12 +4,15 @@
 use super::*;
 
 impl RuntimeSession {
-    pub(crate) fn handle_server_message(&self, message: String) -> Result<(), CoreError> {
+    pub(crate) fn handle_server_message(
+        self: &Arc<Self>,
+        message: String,
+    ) -> Result<(), CoreError> {
         self.handle_server_message_after_policy_check(message, || {})
     }
 
     pub(crate) fn handle_server_message_after_policy_check(
-        &self,
+        self: &Arc<Self>,
         message: String,
         after_policy_check: impl FnOnce(),
     ) -> Result<(), CoreError> {
@@ -20,6 +23,41 @@ impl RuntimeSession {
         // Diagnostics and readiness flushes must share the same policy boundary
         // as host document commits and exclusion withdrawal.
         let _indexing_order = self.lock_indexing_roots()?;
+        if value["method"] == "textDocument/publishDiagnostics" {
+            // Local policy and link checks can block on the filesystem too.
+            // Start the worker lazily for sessions that publish diagnostics.
+            self.start_remote_diagnostics(|| {})?;
+            let revision = self.diagnostic_policy_revision();
+            after_policy_check();
+            let mut state = self.lock_state()?;
+            if state.lifecycle != LspLifecycleState::Ready {
+                return Ok(());
+            }
+            // Mapping a single URI only translates paths. Do not resolve links
+            // or inspect workspace files on the reader.
+            if self.workspace_host.is_some() && !can_map_diagnostic_uri(&value) {
+                return Ok(());
+            }
+            let buffer = value["params"]["uri"].as_str().is_some_and(|uri| {
+                let mapped = self
+                    .workspace_host
+                    .as_ref()
+                    .and_then(|host| host.map_uri(uri, false));
+                let uri = mapped.as_deref().unwrap_or(uri);
+                lithe_lsp_client::open_document_for_server_uri(&state.client.open_documents, uri)
+                    .is_some()
+                    || state
+                        .remote_diagnostics
+                        .as_ref()
+                        .is_some_and(|queue| queue.known_alias(uri))
+            });
+            if let Some(queue) = &mut state.remote_diagnostics {
+                if queue.enqueue(&value, message, revision, buffer) {
+                    self.event_signal.notify_all();
+                }
+            }
+            return Ok(());
+        }
         let outbound_order = self.lock_outbound_order()?;
         let response_id = if value.get("method").is_none() {
             lsp_value_id(value.get("id"))
@@ -75,13 +113,6 @@ impl RuntimeSession {
             None => value,
         };
         let method = value.get("method").and_then(Value::as_str);
-        if method == Some("textDocument/publishDiagnostics") {
-            if let Some(uri) = value.pointer("/params/uri").and_then(Value::as_str) {
-                if lithe_project::indexing::uri_is_excluded(&self.root_uri, uri).unwrap_or(true) {
-                    return Ok(());
-                }
-            }
-        }
         after_policy_check();
         if server_message_clears_hovers(&value) {
             self.lock_state()?.hover_cache.clear();
@@ -119,19 +150,9 @@ impl RuntimeSession {
             {
                 return Ok(());
             }
-            let redirected = if method == Some("textDocument/publishDiagnostics") {
-                let state = &mut *state;
-                diagnostics_addressed_to_open_document(
-                    &state.client.open_documents,
-                    &mut state.linked_document_paths,
-                    &value,
-                )
-            } else {
-                None
-            };
             let reduced = client_apply_server_message_for_plugin(
                 state.client.clone(),
-                redirected.as_ref().unwrap_or(&value),
+                &value,
                 self.plugin_id.is_some(),
             )?;
             outbound = reduced.messages;
@@ -461,16 +482,6 @@ impl RuntimeSession {
                         event.result.unwrap_or_default(),
                         "keymapImportProviders",
                     );
-                } else if event.kind == "diagnostics" {
-                    if let Some(uri) = event.uri.as_deref() {
-                        push_diagnostics_event(
-                            self,
-                            &mut state,
-                            uri,
-                            event.version,
-                            event.diagnostics.unwrap_or_default(),
-                        );
-                    }
                 } else if event.kind == "notification"
                     && event.method.as_deref() == Some(lithe_lsp_client::plugin_logging::METHOD)
                 {

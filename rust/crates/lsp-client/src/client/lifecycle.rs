@@ -267,6 +267,8 @@ pub fn client_change_document(
             "contentChanges": content_changes
         }),
     )?;
+    state.diagnostics.remove(&request.uri);
+    state.diagnostic_versions.remove(&request.uri);
     state.open_documents.insert(request.uri, document);
     Ok(client_response(state, vec![message], Vec::new()))
 }

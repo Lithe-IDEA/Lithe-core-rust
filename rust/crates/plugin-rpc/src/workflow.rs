@@ -1,6 +1,8 @@
 //! Strict host workflow contracts and bounded projections. Native hosts own UI,
 //! sockets and resource lifetimes; this module owns grants, shapes and budgets.
 
+mod workspace;
+
 use crate::{
     codes, host_rpc_code, is_command_id, is_context_reference, is_credential_key,
     HostRequestRefusal,
@@ -607,6 +609,13 @@ fn declared_view<'a>(
 pub fn command(payload: Value) -> Result<Value, CoreError> {
     let p = payload.as_object().ok_or_else(core_invalid)?;
     match p.get("operation").and_then(Value::as_str) {
+        Some(
+            "workspaceExecutionWait"
+            | "workspaceOutputWindow"
+            | "workspaceOutputPage"
+            | "workspaceOutputFilter"
+            | "workspaceBuildPage",
+        ) => workspace::project(payload),
         Some("prepare") => {
             object(&payload, &["operation", "method", "params", "manifest"])
                 .map_err(|_| core_invalid())?;

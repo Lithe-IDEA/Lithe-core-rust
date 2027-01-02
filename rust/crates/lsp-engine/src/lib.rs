@@ -85,6 +85,7 @@ mod lifecycle;
 mod operations;
 mod plugin_server_calls;
 mod provider_events;
+mod remote_diagnostics;
 mod requests;
 mod server_messages;
 mod state;

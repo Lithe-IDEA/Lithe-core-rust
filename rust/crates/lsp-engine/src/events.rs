@@ -132,6 +132,14 @@ pub(crate) fn push_diagnostics_event(
     version: Option<i64>,
     diagnostics: Vec<LspClientDiagnostic>,
 ) {
+    // A disk report replaces its predecessor. Never deliver a queued result
+    // after it has been withdrawn, including when a buffer takes ownership.
+    let withdrawn = diagnostics.is_empty() && version.is_none();
+    if withdrawn || !state.client.open_documents.contains_key(uri) {
+        state
+            .events
+            .retain(|event| event.kind != "diagnostics" || event.uri.as_deref() != Some(uri));
+    }
     let sequence = take_sequence(state);
     enqueue_runtime_event(
         session,
@@ -589,6 +597,11 @@ pub(crate) fn fail_feature_requests(
 }
 
 pub(crate) fn clear_runtime_diagnostics(session: &RuntimeSession, state: &mut SessionState) {
+    // The following lifecycle event also wakes the idle diagnostics worker.
+    state.remote_diagnostics = None;
+    for uri in std::mem::take(&mut state.workspace_diagnostics).into_keys() {
+        push_diagnostics_event(session, state, &uri, None, Vec::new());
+    }
     let diagnostics: Vec<_> = state.client.diagnostics.keys().cloned().collect();
     state.client.diagnostics.clear();
     state.client.diagnostic_versions.clear();

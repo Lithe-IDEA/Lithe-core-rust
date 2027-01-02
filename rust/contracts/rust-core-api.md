@@ -4734,8 +4734,13 @@ include `stateChanged`, `featuresChanged`, `diagnostics`,
 most once with either `result` or a structured runtime error containing
 provider/session, stage, optional method/document/request, stable code, and
 optional process-exit detail. Late responses after cancellation or deadline
-are ignored. Diagnostics are accepted only for documents open in the current
-session, and versioned diagnostics must match the current document version.
+are ignored. Versioned diagnostics must match a document open at that version in the
+current session. Language servers may also publish unversioned diagnostics for
+readable, included regular files under the workspace root. The session tracks up
+to 512 such files, with at most 1,000 diagnostics and 128 KiB per publication.
+Opening the file, a watched change, exclusion or session shutdown invalidates
+its disk report. An empty publication withdraws the previous report. These
+events do not open a document or create a buffer version.
 
 The client reducer, raw JSON-RPC message, frame, and parser functions are
 internal Rust implementation seams; they are not public application commands.
@@ -10915,6 +10920,32 @@ stays read-only. No regex or all-files catch-all
 registration is permitted. See [fixtures](../fixtures/application/file-associations-v1.json).
 
 ## Plugin workflow projections (`plugins.workflow`)
+
+The [workspace query fixtures](../fixtures/plugins/workspace-queries.json) cover
+private native projections of already authorized workspace requests.
+
+- `workspaceExecutionWait` takes `{kind,waitMilliseconds?}`. A build returns at
+  reservation, a run waits up to 5000 ms for launch, and an explicit 0–5000 ms
+  selects completion. The host waits on the returned `until` event for at most
+  `milliseconds` and includes `finished` for explicit waits.
+- `workspaceOutputWindow` takes `{operationID,first,length,cursor?}` for up to
+  4 MiB of immutable completed lines including LF. It returns `offset,size,reset`.
+  Send `workspaceOutputPage` the same identity, first sequence and length, the
+  offset and the requested `text` (drop a partial UTF-8 character at the end of
+  the three-byte lookahead). Core returns `output,nextCursor,hasMore`. The UTF-8
+  payload is at most 32 KiB. Cursors bind the execution, first sequence and offset.
+- `workspaceOutputFilter` takes `{lines,level?,contains?,tailLines?,newer?,evicted?}`.
+  Pass batches of complete lines in chronological order, newest batch first,
+  carrying the last `output` as `newer`. Stop on `truncated` or the oldest batch.
+  Set `evicted` on that batch for a console with discarded history. Matches are
+  case insensitive and keep the latest 32 KiB at UTF-8 boundaries.
+- `workspaceBuildPage` takes `{selected,status?,section?,projectID?,offset?,limit?,
+  rows,more?,previous?}`. Send at most 128 identity rows of one section per call.
+  `status` contains `loaded,loading,failed,running` for summaries. Pass `previous`
+  unchanged to the next batch when returned. Filtering precedes the offset. The
+  final response includes at most 20 rows by default (1–100) within 32 KiB of
+  encoded JSON. A single oversized row produces an empty truncated page with an
+  advancing offset. The host never forwards intermediate progress to a backend.
 
 `operation:"prepare"` takes `{method,params,manifest?}` and returns strictly checked params
 and `{textBytes,httpHeaderBytes,outputLines,outputBytes,resources}` limits. Network and

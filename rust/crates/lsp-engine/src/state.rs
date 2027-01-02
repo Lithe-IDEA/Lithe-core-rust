@@ -73,6 +73,11 @@ pub(crate) struct SessionState {
     /// Symbolic-link facts about the open documents, rebuilt lazily from
     /// `client.open_documents`.
     pub(crate) linked_document_paths: LinkedDocumentPaths,
+    /// Serializes filesystem and remote checks outside the stdout reader.
+    pub(super) remote_diagnostics: Option<remote_diagnostics::RemoteDiagnostics>,
+    /// Unopened files with outstanding diagnostics. Only the host keeps their
+    /// payloads. The engine needs the identities to withdraw invalidated results.
+    pub(crate) workspace_diagnostics: BTreeMap<String, DiskDiagnosticFile>,
     /// Latest workspace event per URI observed before protocol initialization.
     /// The engine owns and drains this queue exactly once after `initialized`.
     pub(crate) pending_workspace_file_changes: BTreeMap<String, WorkspaceFileChangeKind>,
@@ -139,6 +144,8 @@ pub(crate) struct RuntimeSession {
     /// Workspace URI the server was initialized with; scopes indexing
     /// exclusions and other workspace-wide checks to this session's root.
     pub(crate) root_uri: String,
+    /// Resolved at startup so retargeting a workspace link cannot extend access.
+    pub(crate) workspace_root: Option<PathBuf>,
     /// Serializes policy eligibility with document/file-event publication and
     /// policy withdrawal. Acquire before outbound_order; Git scans stay outside
     /// the outbound and registry locks.

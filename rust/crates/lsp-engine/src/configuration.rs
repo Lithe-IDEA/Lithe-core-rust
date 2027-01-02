@@ -84,6 +84,7 @@ pub(crate) fn apply_indexing_to_sessions(
         if *previous == roots && session.indexing_revision.load(Ordering::Acquire) == revision {
             continue;
         }
+        session.lock_state()?.invalidate_remote_diagnostics();
         let documents = session
             .lock_state()?
             .client
@@ -96,16 +97,20 @@ pub(crate) fn apply_indexing_to_sessions(
                 session.close_document(&uri)?;
             }
         }
-        let diagnostic_uris = session
-            .lock_state()?
-            .client
-            .diagnostics
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
+        let diagnostic_uris = {
+            let state = session.lock_state()?;
+            state
+                .client
+                .diagnostics
+                .keys()
+                .chain(state.workspace_diagnostics.keys())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         for uri in diagnostic_uris {
             if lithe_project::indexing::uri_is_excluded(&session.root_uri, &uri)? {
                 let mut state = session.lock_state()?;
+                state.workspace_diagnostics.remove(&uri);
                 state.client.diagnostics.remove(&uri);
                 state.client.diagnostic_versions.remove(&uri);
                 push_diagnostics_event(&session, &mut state, &uri, None, Vec::new());
