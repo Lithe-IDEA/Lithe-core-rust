@@ -13,6 +13,7 @@ struct Publication {
     /// Host withdrawals carry only a workspace URI, never a wire payload.
     message: Option<String>,
     buffer: bool,
+    withdrawal: bool,
     edit_revision: u64,
 }
 
@@ -28,6 +29,7 @@ pub(super) struct RemoteDiagnostics {
     pending: VecDeque<Publication>,
     bytes: usize,
     validating: Option<String>,
+    withdrawing: bool,
     policy_revision: Option<u64>,
     edit_revision: u64,
     ownership_revision: u64,
@@ -67,10 +69,11 @@ impl RemoteDiagnostics {
             return false;
         }
         if self.policy_revision != policy_revision {
-            *self = Self::default();
+            self.invalidate_reports();
             self.policy_revision = policy_revision;
         }
-        let message = if message.len() + uri.len() > MAX_PENDING_BYTES {
+        let oversized = message.len() + uri.len() > MAX_PENDING_BYTES;
+        let message = if oversized {
             lithe_diagnostics::core_events::note_dropped();
             // Forget an oversized replacement without retaining its payload
             // or leaving the previous report visible indefinitely.
@@ -98,6 +101,7 @@ impl RemoteDiagnostics {
             version,
             message: Some(message),
             buffer,
+            withdrawal: oversized || params["diagnostics"].as_array().is_some_and(Vec::is_empty),
             edit_revision: self.edit_revision,
         };
         // Append replacements at their new position to preserve the wire
@@ -137,9 +141,22 @@ impl RemoteDiagnostics {
             version: None,
             message: None,
             buffer: false,
+            withdrawal: true,
             edit_revision: self.edit_revision,
         });
         wake
+    }
+
+    /// Reports depend on the old policy. Revocations can never add data
+    /// and must still clear eligible buffers after unrelated policy changes.
+    fn invalidate_reports(&mut self) {
+        if !self.withdrawing {
+            if let Some(id) = &self.validating {
+                cancellation::cancel(id);
+            }
+        }
+        self.pending.retain(|item| item.withdrawal);
+        self.bytes = self.pending.iter().map(Publication::bytes).sum();
     }
 
     fn pop(&mut self) -> Option<Publication> {
@@ -247,7 +264,7 @@ impl RemoteDiagnostics {
         buffer: Option<&str>,
     ) -> bool {
         if self.validating.is_none()
-            || self.policy_revision != policy_revision
+            || (!self.withdrawing && self.policy_revision != policy_revision)
             || cancellation::check().is_err()
         {
             return false;
@@ -267,10 +284,10 @@ impl Drop for RemoteDiagnostics {
 }
 
 impl SessionState {
-    /// A policy change invalidates every queued eligibility check.
+    /// A policy change invalidates queued publications, but not withdrawals.
     pub(super) fn invalidate_remote_diagnostics(&mut self) {
         if let Some(queue) = &mut self.remote_diagnostics {
-            *queue = RemoteDiagnostics::default();
+            queue.invalidate_reports();
         }
     }
 }
@@ -328,6 +345,7 @@ impl RuntimeSession {
                 // Register before releasing the lock so stop and invalidation
                 // can interrupt even the first workspace RPC.
                 queue.validating = Some(id.to_owned());
+                queue.withdrawing = item.withdrawal;
                 let timeout = Some(DEFAULT_REQUEST_TIMEOUT_MS);
                 let scope = cancellation::Scope::begin(Some(id.to_owned()), timeout);
                 return Some((item, scope));

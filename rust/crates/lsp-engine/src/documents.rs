@@ -289,6 +289,7 @@ impl RuntimeSession {
         // Changes to an unrelated file must not discard the rest of a
         // workspace compilation. Compare spellings and links off the reader.
         let mut checked_revision = edit_revision;
+        let mut recheck_alias = false;
         if open.is_none() {
             let (revision, changes) = {
                 let state = self.lock_state()?;
@@ -303,10 +304,18 @@ impl RuntimeSession {
             };
             checked_revision = revision;
             for change in changes {
-                if lithe_protocol::cancellation::check().is_err()
-                    || self.diagnostic_owner_changed(&change, key, published.as_deref())
-                {
+                if lithe_protocol::cancellation::check().is_err() {
                     return Ok(());
+                }
+                if self.diagnostic_owner_changed(&change, key, published.as_deref()) {
+                    if !items.is_empty() {
+                        return Ok(());
+                    }
+                    // A watcher can report the very save that produced this
+                    // withdrawal. Only its still-open, unchanged owner may
+                    // accept it after the worker rechecks the link.
+                    recheck_alias = true;
+                    break;
                 }
             }
         }
@@ -388,12 +397,12 @@ impl RuntimeSession {
             return Ok(());
         }
         if open.is_none()
-            && !queue.tracks_ownership(edit_revision)
+            && (recheck_alias || !queue.tracks_ownership(edit_revision))
             && !redirected
                 .as_deref()
                 .is_some_and(|buffer| queue.confirms_alias(buffer, uri))
         {
-            // A watcher overflow cannot grant a different buffer or a disk
+            // A watcher change cannot grant a different buffer or a disk
             // file ownership of a previously reported link.
             return Ok(());
         }

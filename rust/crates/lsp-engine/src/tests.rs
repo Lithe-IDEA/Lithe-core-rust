@@ -8762,17 +8762,25 @@ fn remote_diagnostics_backlog_does_not_delay_a_workspace_symbol_response() {
 
 #[test]
 fn buffer_withdrawal_survives_workspace_queue_and_watcher_overflow() {
-    for watchers in [false, true] {
-        check_buffer_overflow(watchers, "direct");
+    for change in [
+        "project burst",
+        "watcher burst",
+        "same file",
+        "policy",
+        "in-flight policy",
+    ] {
+        check_buffer_withdrawal(change, "direct");
         #[cfg(unix)]
         for kind in ["linked buffer", "linked report"] {
-            check_buffer_overflow(watchers, kind);
+            check_buffer_withdrawal(change, kind);
         }
     }
 }
 
-fn check_buffer_overflow(watchers: bool, kind: &str) {
+fn check_buffer_withdrawal(change: &str, kind: &str) {
     let workspace = TemporaryWorkspace::recursive("diagnostics-overflow");
+    let root = workspace.root.canonicalize().unwrap();
+    let mut policy = IndexingPolicyFixture::new(root.clone());
     let mut harness = Harness::start(|request| workspace.configure(request));
     harness.server.complete_initialize(ready_capabilities());
     harness.await_state(LspLifecycleState::Ready);
@@ -8806,12 +8814,28 @@ fn check_buffer_overflow(watchers: bool, kind: &str) {
         diagnostic_events(&session),
         vec![(buffer.to_owned(), vec!["visible".to_owned()])]
     );
-    queue_diagnostics(&session, "untitled:barrier", Value::Null, "ignored");
+    if change == "in-flight policy" {
+        queue_diagnostics(&session, &reported, json!(1), "");
+    } else {
+        queue_diagnostics(&session, "untitled:barrier", Value::Null, "ignored");
+    }
     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
-    queue_diagnostics(&session, &reported, json!(1), "");
+    if change != "in-flight policy" {
+        queue_diagnostics(&session, &reported, json!(1), "");
+    }
     let files =
         (0..=MAX_WORKSPACE_DIAGNOSTIC_FILES).map(|n| format!("file:///workspace/other-{n}.go"));
-    if watchers {
+    if matches!(change, "policy" | "in-flight policy") {
+        policy.exclude(&["unrelated"]);
+        apply_indexing_to_sessions(&root, vec![session.clone()]).unwrap();
+    } else if change == "same file" {
+        session
+            .workspace_files_changed(vec![WorkspaceFileChange {
+                uri: reported.clone(),
+                kind: WorkspaceFileChangeKind::Changed,
+            }])
+            .unwrap();
+    } else if change == "watcher burst" {
         session
             .workspace_files_changed(
                 files
@@ -8832,7 +8856,7 @@ fn check_buffer_overflow(watchers: bool, kind: &str) {
     assert_eq!(
         diagnostic_events(&session),
         vec![(buffer.to_owned(), vec![])],
-        "{kind}, watcher burst: {watchers}"
+        "{kind}, {change}"
     );
     assert!(session.lock_state().unwrap().client.diagnostics[buffer].is_empty());
     session.stop().unwrap();
