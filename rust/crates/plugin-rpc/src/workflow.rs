@@ -614,7 +614,9 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
             | "workspaceOutputWindow"
             | "workspaceOutputPage"
             | "workspaceOutputFilter"
-            | "workspaceBuildPage",
+            | "workspaceBuildPage"
+            | "workspaceQueryProject"
+            | "workspaceDocumentCheck",
         ) => workspace::project(payload),
         Some("prepare") => {
             object(&payload, &["operation", "method", "params", "manifest"])

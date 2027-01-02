@@ -9881,7 +9881,7 @@ signed 32-bit integer. `limit` is 1–100 (default 20), `waitMilliseconds` is
 
 | Method | Permission | Additional parameters | Result |
 | --- | --- | --- | --- |
-| `diagnostics/read` | `diagnostics.read` | `path?`, `severity?` (error by default, warning, information, hint or all), `limit?` | `{diagnostics,state,verified:false,truncated}`. State is snapshot, building or unavailable. No build is triggered. |
+| `diagnostics/read` | `diagnostics.read` | `operationID?`, `path?`, `severity?` (error by default, warning, information, hint or all), `limit?` | Without `operationID`, returns workspace snapshot `{diagnostics,state,verified:false,truncated}` (`snapshot`, `building`, or `unavailable`; no build is triggered). With `operationID`, reads structured diagnostics captured for that retained execution (including builds or runs that took longer than 5 s) and returns `{operationID,state,exitCode,failureKind?,message?,errorCount,diagnostics,truncated}`, or domain refusal `OPERATION_EXPIRED` / `NOT_FOUND`. |
 | `diagnostics/checkDocument` | `diagnostics.check` | `path`, `limit?`, `waitMilliseconds?` (default 2000) | `{scope:"document",state,verified,documentVersion?,diagnostics,truncated}`. See verification below. |
 | `symbols/query` | `symbols.read` | `kind`, `limit?`. For definition or references add `path,line,column`. For document add `path`. For workspace add a nonblank `query` up to 128 characters. | `{locations,origin,truncated}` for positions or `{symbols,origin,truncated}` for names. Origin is languageServer or fileLocal (same-file approximation). |
 | `build/inspect` | `build.model.read` | `section?` (summary by default, projects, targets, modelTasks, declaredTasks, options), `instanceID?` (required for details), `projectID?` (projects, targets or modelTasks only), `offset?` (default 0), `limit?` | Summary `instances` with identities, loading flags and counts, or detail `items` with corresponding IDs and attributes. Both carry `selected,section,offset,hasMore,nextOffset?,truncated`. |
@@ -9891,7 +9891,7 @@ signed 32-bit integer. `limit` is 1–100 (default 20), `waitMilliseconds` is
 | `run/listConfigurations` | `run.configurations.read` | None | `{loading,configurations:[{configurationID,name,category,ready}]}`. No arguments or environment. |
 | `run/startConfiguration` | `run.configurations.execute` | `configurationID,waitMilliseconds?` | Starts an existing user configuration and returns its execution. |
 | `run/restartOperation` | `run.configurations.execute` | `operationID,waitMilliseconds?` | Restarts a retained terminal run under a new ID. |
-| `operations/list` | `operations.read` | None | `{operations}` with the latest retained execution, if any. |
+| `operations/list` | `operations.read` | None | `{operations}` with the latest retained execution, if any; terminal failed or cancelled executions may include `failureKind`, `errorCount`, and `message`. |
 | `operations/readOutput` | `operations.read` | `operationID` and either `cursor?` or filters `tailLines?` (1–4000), `level?` (error, warning, errorOrWarning), `contains?` (up to 256 characters) | Execution with `output` plus `nextCursor,reset,hasMore` for pages or `truncated` for filters. Filters select recent matching text without inferring a build result. |
 | `operations/stop` | `operations.stop` | `operationID` | Requests cancellation of this exact execution and returns its state. |
 
@@ -9917,10 +9917,13 @@ completed, failed and cancelled. Without a wait, builds return after reserving
 an execution and runs wait at most five seconds for launch. An explicit wait
 returns `finished`. A completed wait may also return `errorCount`, up to five
 `diagnostics`, `truncated` and `failureKind` (diagnostics, execution or
-cancelled). Missing diagnostics mean the provider supplied no structured
-evidence. Closing the project expires all IDs. A new execution replaces the
-previous one. Inspect the retained execution after a timeout before retrying
-any write.
+cancelled). When an execution outlives the five-second wait, `operations/list`
+still reports its terminal `failureKind`, `errorCount` and `message` summary,
+and `diagnostics/read` with that `operationID` returns its captured structured
+diagnostics (up to `limit`, 32 KiB JSON budget) without re-running the task.
+Missing diagnostics mean the provider supplied no structured evidence. Closing
+the project expires all IDs. A new execution replaces the previous one. Inspect
+the retained execution after a timeout before retrying any write.
 
 The host uses the standard errors `plugin.host.permissionDenied`,
 `plugin.host.invalidParams`, `plugin.host.unsupportedOption`,

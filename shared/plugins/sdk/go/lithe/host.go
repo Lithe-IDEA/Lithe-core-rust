@@ -498,7 +498,8 @@ func (h *Host) Diagnostics() *WorkspaceDiagnostics { return &WorkspaceDiagnostic
 // WorkspaceDiagnostics operates on published workspace diagnostics and document checks.
 type WorkspaceDiagnostics struct{ host *Host }
 
-// Read requires diagnostics.read. Read published workspace diagnostics.
+// Read requires diagnostics.read. Read published workspace diagnostics, or structured
+// compilation errors for one retained execution when operationID is supplied.
 func (s *WorkspaceDiagnostics) Read(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return s.host.scoped(methodDiagnosticsRead, context, params)
 }

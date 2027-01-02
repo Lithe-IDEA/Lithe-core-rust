@@ -22,11 +22,15 @@ verification scripts are the executable source of boundary checks.
 
 For [workspace services](../../shared/plugins/contract/v1/README.md#workspace-diagnostics-navigation-and-executions),
 the native owner checks the live context and permissions, snapshots immutable
-build rows or completed console lines and waits for launch or completion events.
-Core selects the wait mode and projects pages, filters and cursors through
+build rows, diagnostics, symbols or completed console lines and waits for launch,
+completion or synchronized document diagnostics.
+Core selects the wait mode, verifies document-check evidence, and projects
+pages, diagnostics, code queries, filters and cursors through
 [plugins.workflow](rust-core-api.md#plugin-workflow-projections-pluginsworkflow).
 An execution keeps its identity across appends. The first retained line sequence
 advances on eviction or clear, invalidating cursors even for repeated text.
+Only complete, untruncated error evidence for the matched disk text and editor
+version verifies a clean document.
 
 ## Commands for packaged build providers
 

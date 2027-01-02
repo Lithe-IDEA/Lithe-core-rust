@@ -10945,6 +10945,24 @@ private native projections of already authorized workspace requests.
   final response includes at most 20 rows by default (1–100) within 32 KiB of
   encoded JSON. A single oversized row produces an empty truncated page with an
   advancing offset. The host never forwards intermediate progress to a backend.
+- `workspaceQueryProject` takes `{kind,path?,severity?,limit?,available?,building?,
+  languageServer?,truncated?,reserveBytes?,items}` (up to 1000 candidate items,
+  0-based lines and UTF-16 columns). `kind` is `diagnostics`,
+  `operationDiagnostics`, `definition`, `references`, `document` or `workspace`.
+  Core validates relative workspace paths, converts coordinates to 1-based,
+  deduplicates locations and symbols in provider order, filters diagnostics by
+  `path` and `severity`, and enforces `limit` (1–100, default 20) and the 32 KiB
+  encoded JSON budget (`reserveBytes` reserves up to 16 KiB of operation status
+  header bytes for `operationDiagnostics`). Malformed or out-of-root items are
+  dropped and mark `truncated`.
+- `workspaceDocumentCheck` takes `{path,limit?,available?,pending?,building?,
+  diskMatches?,documentVersion?,diagnosticVersion?,truncated?,items}` and returns
+  `{scope:"document",state,verified,documentVersion?,diagnostics,truncated}`.
+  Core projects error diagnostics for `path` under the 32 KiB JSON budget and
+  returns `clean` or `errors` (`verified:true` with `documentVersion`) only when
+  `!pending && !building && available && diskMatches && documentVersion > 0 &&
+  documentVersion == diagnosticVersion`; truncated or invalid-item-dropped empty
+  evidence falls back to `unavailable` and never reports `clean`.
 
 `operation:"prepare"` takes `{method,params,manifest?}` and returns strictly checked params
 and `{textBytes,httpHeaderBytes,outputLines,outputBytes,resources}` limits. Network and

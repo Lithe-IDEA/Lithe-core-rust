@@ -1550,6 +1550,21 @@ func TestWorkspaceRetainAndDispose(t *testing.T) {
 	s.close()
 }
 
+func TestDiagnosticsReadByOperationID(t *testing.T) {
+	backend := lithe.NewBackend("test-backend")
+	s := startSession(t, backend, []any{0})
+	defer s.close()
+	calling := background(func() (json.RawMessage, error) {
+		return backend.Handle().Host().Diagnostics().Read(testContext(), map[string]any{"operationID": "op-1", "severity": "error"})
+	})
+	request := s.take("lithe/host/diagnostics/read")
+	eq(t, request["params"], `{"context":{"contextID":"w1","generation":2},"operationID":"op-1","severity":"error"}`)
+	s.reply(request, map[string]any{"operationID": "op-1", "errorCount": 1, "diagnostics": []any{}})
+	answered := done(t, calling)
+	must(t, answered.err)
+	eq(t, j(t, string(answered.value)), `{"diagnostics":[],"errorCount":1,"operationID":"op-1"}`)
+}
+
 func TestDocumentCheckUsesCurrentContext(t *testing.T) {
 	backend := lithe.NewBackend("test-backend")
 	s := startSession(t, backend, []any{0})
