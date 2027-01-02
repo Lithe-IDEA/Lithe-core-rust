@@ -75,9 +75,7 @@ impl RuntimeSession {
             ensure_not_terminal(state.lifecycle)?;
             state.hover_cache.clear();
             for uri in normalized.keys() {
-                if state.workspace_diagnostics.remove(uri) {
-                    push_diagnostics_event(self, &mut state, uri, None, Vec::new());
-                }
+                self.withdraw_disk_diagnostics(&mut state, uri);
             }
             if !state.client.initialized {
                 state.pending_workspace_file_changes.extend(normalized);
@@ -129,6 +127,7 @@ impl RuntimeSession {
             }
             state.hover_cache.clear();
             if state.client.initialized {
+                let opening = !state.client.open_documents.contains_key(&uri);
                 let had_diagnostics = state
                     .client
                     .diagnostics
@@ -161,7 +160,8 @@ impl RuntimeSession {
                 };
                 state.client = response.state;
                 messages = response.messages;
-                if state.workspace_diagnostics.remove(&uri) || had_diagnostics {
+                let withdrawn = opening && self.withdraw_disk_diagnostics(&mut state, &uri);
+                if had_diagnostics && !withdrawn {
                     push_diagnostics_event(self, &mut state, &uri, None, Vec::new());
                 }
                 document_version = state
@@ -301,11 +301,28 @@ impl RuntimeSession {
         Ok(())
     }
 
+    /// The watcher and didOpen retain their original wire URIs. The withdrawal
+    /// must use the exact key the host saw in the earlier disk publication.
+    fn withdraw_disk_diagnostics(&self, state: &mut SessionState, uri: &str) -> bool {
+        if state.workspace_diagnostics.is_empty() {
+            return false;
+        }
+        let key = state.workspace_diagnostics.take(uri).or_else(|| {
+            let (key, _) = self.workspace_diagnostic_target(uri)?;
+            state.workspace_diagnostics.take(&key)
+        });
+        if let Some(key) = key {
+            push_diagnostics_event(self, state, &key, None, Vec::new());
+            return true;
+        }
+        false
+    }
+
     /// Keep the host's spelling even if the server resolved a linked root.
     /// A lexical identity is sufficient to withdraw an already deleted file.
     fn workspace_diagnostic_target(&self, uri: &str) -> Option<(String, PathBuf)> {
         let platform = lithe_platform::Platform::HOST;
-        if uri.contains(['?', '#']) {
+        if uri.contains(['?', '#']) || has_encoded_separator(uri) {
             return None;
         }
         let root = lithe_document_uri::native_path_for_uri(&self.root_uri, platform)?;
@@ -375,9 +392,19 @@ impl RuntimeSession {
     }
 }
 
+/// Decoding the whole path must never turn a filename into a subdirectory.
+fn has_encoded_separator(uri: &str) -> bool {
+    uri.as_bytes().windows(3).any(|bytes| {
+        bytes.eq_ignore_ascii_case(b"%2F") || (cfg!(windows) && bytes.eq_ignore_ascii_case(b"%5C"))
+    })
+}
+
 /// The file a `file:` URI resolves to once symbolic links are followed, or
 /// `None` for other schemes and for files that do not exist.
 fn resolved_file_of_uri(uri: &str) -> Option<PathBuf> {
+    if has_encoded_separator(uri) || uri.contains(['?', '#']) {
+        return None;
+    }
     let path = url::Url::parse(uri).ok()?.to_file_path().ok()?;
     lithe_workspace::fs::canonicalize(path).ok()
 }

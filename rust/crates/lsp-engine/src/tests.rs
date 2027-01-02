@@ -2036,6 +2036,79 @@ fn workspace_diagnostics_follow_disk_buffer_and_session_ownership() {
 }
 
 #[test]
+fn workspace_diagnostics_share_a_disk_key_without_rewriting_wire_uris() {
+    let workspace = TemporaryWorkspace::recursive("diagnostic-uri-alias");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness.server.complete_initialize(ready_capabilities());
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let file = workspace.root.join("reactor/module-a/nested/main.go");
+    let uri = url::Url::from_file_path(file).unwrap().to_string();
+    let alias = uri.replace("main.go", "%6dain.go");
+    let publish = || {
+        publish_diagnostics(&session, &alias, Value::Null, "disk");
+        assert_eq!(
+            diagnostic_events(&session),
+            vec![(uri.clone(), vec!["disk".to_owned()])]
+        );
+    };
+    let cleared = || vec![(uri.clone(), Vec::<String>::new())];
+    for kind in [
+        WorkspaceFileChangeKind::Changed,
+        WorkspaceFileChangeKind::Deleted,
+    ] {
+        publish();
+        session
+            .workspace_files_changed(vec![WorkspaceFileChange {
+                uri: alias.clone(),
+                kind,
+            }])
+            .unwrap();
+        assert_eq!(diagnostic_events(&session), cleared());
+    }
+    publish();
+    harness.sync(&alias, "buffer");
+    assert_eq!(diagnostic_events(&session), cleared());
+    publish_diagnostics(&session, &uri, json!(1), "open");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(alias, vec!["open".to_owned()])]
+    );
+}
+
+#[test]
+fn workspace_diagnostics_do_not_follow_encoded_path_separators() {
+    let workspace = TemporaryWorkspace::recursive("diagnostic-uri-separator");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness.server.complete_initialize(ready_capabilities());
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let file = workspace.root.join("reactor/module-a/nested/main.go");
+    let uri = url::Url::from_file_path(file).unwrap().to_string();
+    let encoded = uri.replace("nested/main.go", "nested%2fmain.go");
+    publish_diagnostics(&session, &encoded, Value::Null, "wrong file");
+    assert!(diagnostic_events(&session).is_empty());
+    publish_diagnostics(&session, &uri, Value::Null, "disk");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(uri.clone(), vec!["disk".to_owned()])]
+    );
+    publish_diagnostics(&session, &encoded.replace("%2f", "%2F"), Value::Null, "");
+    session
+        .workspace_files_changed(vec![WorkspaceFileChange {
+            uri: encoded,
+            kind: WorkspaceFileChangeKind::Deleted,
+        }])
+        .unwrap();
+    assert!(diagnostic_events(&session).is_empty());
+    publish_diagnostics(&session, &uri, Value::Null, "");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(uri, Vec::<String>::new())]
+    );
+}
+
+#[test]
 fn workspace_diagnostics_capacity_allows_replacement_and_withdrawal() {
     let workspace = TemporaryWorkspace::recursive("diagnostics-limit");
     let mut harness = Harness::start(|request| workspace.configure(request));
