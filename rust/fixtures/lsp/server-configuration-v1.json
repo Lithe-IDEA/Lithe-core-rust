@@ -5,7 +5,6 @@
       "name": "without a choice the first plugin's server runs",
       "command": "lsp.serverConfiguration.resolve",
       "request": {
-        "languageID": "python",
         "candidates": [
           {
             "pluginID": "dev.lithe.test.first",
@@ -51,7 +50,6 @@
       "name": "a language without servers has none",
       "command": "lsp.serverConfiguration.resolve",
       "request": {
-        "languageID": "python",
         "candidates": [],
         "layers": {},
         "projectCodeAllowed": true
@@ -67,7 +65,6 @@
       "name": "layers choose, merge and name a script",
       "command": "lsp.serverConfiguration.resolve",
       "request": {
-        "languageID": "python",
         "candidates": [
           {
             "pluginID": "dev.lithe.test.first",
@@ -81,7 +78,7 @@
           }
         ],
         "layers": {
-          "global": "{\"languages\":{\"python\":{\"server\":\"mine\"}},\"servers\":{\"mine\":{\"displayName\":\"Mine\",\"languages\":[\"python\"],\"command\":\"mine-ls\",\"arguments\":[\"--stdio\"],\"environment\":{\"A\":\"1\"},\"workspaceConfiguration\":{\"mine\":{\"level\":\"basic\",\"paths\":[\"a\"]}}}}}",
+          "global": "{\"server\":\"mine\",\"servers\":{\"mine\":{\"displayName\":\"Mine\",\"command\":\"mine-ls\",\"arguments\":[\"--stdio\"],\"environment\":{\"A\":\"1\"},\"workspaceConfiguration\":{\"mine\":{\"level\":\"basic\",\"paths\":[\"a\"]}}}}}",
           "project": "{\"servers\":{\"mine\":{\"workspaceConfiguration\":{\"mine\":{\"level\":\"strict\"}},\"script\":{\"path\":\"scripts/mine.py\"}}}}"
         },
         "projectCodeAllowed": true
@@ -141,7 +138,6 @@
       "name": "an untrusted workspace does not read project documents",
       "command": "lsp.serverConfiguration.resolve",
       "request": {
-        "languageID": "python",
         "candidates": [
           {
             "pluginID": "dev.lithe.test.first",
@@ -155,7 +151,7 @@
           }
         ],
         "layers": {
-          "project": "{\"languages\":{\"python\":{\"server\":\"mine\"}},\"servers\":{\"mine\":{\"displayName\":\"Mine\",\"languages\":[\"python\"],\"command\":\"mine-ls\",\"arguments\":[\"--stdio\"],\"environment\":{\"A\":\"1\"},\"workspaceConfiguration\":{\"mine\":{\"level\":\"basic\",\"paths\":[\"a\"]}}}}}"
+          "project": "{\"server\":\"mine\",\"servers\":{\"mine\":{\"displayName\":\"Mine\",\"command\":\"mine-ls\",\"arguments\":[\"--stdio\"],\"environment\":{\"A\":\"1\"},\"workspaceConfiguration\":{\"mine\":{\"level\":\"basic\",\"paths\":[\"a\"]}}}}}"
         },
         "projectCodeAllowed": false
       },
@@ -189,7 +185,6 @@
       "name": "the strongest layer that names a server decides",
       "command": "lsp.serverConfiguration.resolve",
       "request": {
-        "languageID": "python",
         "candidates": [
           {
             "pluginID": "dev.lithe.test.first",
@@ -203,8 +198,8 @@
           }
         ],
         "layers": {
-          "global": "{\"languages\":{\"python\":{\"server\":\"mine\"}},\"servers\":{\"mine\":{\"displayName\":\"Mine\",\"languages\":[\"python\"],\"command\":\"mine-ls\",\"arguments\":[\"--stdio\"],\"environment\":{\"A\":\"1\"},\"workspaceConfiguration\":{\"mine\":{\"level\":\"basic\",\"paths\":[\"a\"]}}}}}",
-          "local": "{\"languages\":{\"python\":{\"server\":\"dev.lithe.test.second:python\"}}}"
+          "global": "{\"server\":\"mine\",\"servers\":{\"mine\":{\"displayName\":\"Mine\",\"command\":\"mine-ls\",\"arguments\":[\"--stdio\"],\"environment\":{\"A\":\"1\"},\"workspaceConfiguration\":{\"mine\":{\"level\":\"basic\",\"paths\":[\"a\"]}}}}}",
+          "local": "{\"server\":\"dev.lithe.test.second:python\"}"
         },
         "projectCodeAllowed": true
       },
@@ -244,7 +239,6 @@
       "name": "a choice that is not available falls back and is reported",
       "command": "lsp.serverConfiguration.resolve",
       "request": {
-        "languageID": "python",
         "candidates": [
           {
             "pluginID": "dev.lithe.test.first",
@@ -258,7 +252,7 @@
           }
         ],
         "layers": {
-          "global": "{\"languages\":{\"python\":{\"server\":\"gone:python\"}}}"
+          "global": "{\"server\":\"gone:python\"}"
         },
         "projectCodeAllowed": true
       },
@@ -293,7 +287,6 @@
       "name": "replacing a plugin's command drops weaker arguments and needs trust",
       "command": "lsp.serverConfiguration.resolve",
       "request": {
-        "languageID": "python",
         "candidates": [
           {
             "pluginID": "dev.lithe.test.first",
@@ -517,24 +510,22 @@
         "edits": [
           {
             "kind": "select",
-            "languageID": "python",
             "server": "mine"
           }
         ]
       },
       "response": {
-        "text": "{\n  \"languages\": {\n    \"python\": {\n      \"server\": \"mine\"\n    }\n  }\n}\n"
+        "text": "{\n  \"server\": \"mine\"\n}\n"
       }
     },
     {
-      "name": "automatic choice removes the entry and its empty section",
+      "name": "automatic choice removes the chosen server",
       "command": "lsp.serverConfiguration.edit",
       "request": {
-        "text": "{\"languages\":{\"python\":{\"server\":\"mine\"}}}",
+        "text": "{\"server\":\"mine\"}",
         "edits": [
           {
-            "kind": "select",
-            "languageID": "python"
+            "kind": "select"
           }
         ]
       },
@@ -546,36 +537,34 @@
       "name": "an enabled plugin replaces a plugin's server",
       "command": "lsp.serverConfiguration.edit",
       "request": {
-        "text": "{\"languages\":{\"python\":{\"server\":\"a:python\"}}}",
+        "text": "{\"server\":\"a:python\"}",
         "edits": [
           {
             "kind": "pluginEnabled",
-            "languageID": "python",
             "pluginID": "b",
             "serverID": "python"
           }
         ]
       },
       "response": {
-        "text": "{\n  \"languages\": {\n    \"python\": {\n      \"server\": \"b:python\"\n    }\n  }\n}\n"
+        "text": "{\n  \"server\": \"b:python\"\n}\n"
       }
     },
     {
       "name": "an enabled plugin keeps the user's own server",
       "command": "lsp.serverConfiguration.edit",
       "request": {
-        "text": "{\"languages\":{\"python\":{\"server\":\"mine\"}}}",
+        "text": "{\"server\":\"mine\"}",
         "edits": [
           {
             "kind": "pluginEnabled",
-            "languageID": "python",
             "pluginID": "b",
             "serverID": "python"
           }
         ]
       },
       "response": {
-        "text": "{\n  \"languages\": {\n    \"python\": {\n      \"server\": \"mine\"\n    }\n  }\n}\n"
+        "text": "{\n  \"server\": \"mine\"\n}\n"
       }
     },
     {
@@ -600,7 +589,7 @@
       "name": "an unknown member is refused",
       "command": "lsp.serverConfiguration.edit",
       "request": {
-        "text": "{\"server\":{}}"
+        "text": "{\"languages\":{}}"
       },
       "expectedError": "invalid_request"
     },
@@ -828,10 +817,9 @@
       "name": "a malformed document is left out and its position reported",
       "command": "lsp.serverConfiguration.resolve",
       "request": {
-        "languageID": "sample",
         "candidates": [],
         "layers": {
-          "global": "{\n  \"languages\": {\"sample\": {\"sever\": \"mine\"}}\n}"
+          "global": "{\n  \"sever\": \"mine\"\n}"
         },
         "projectCodeAllowed": true
       },
@@ -842,11 +830,27 @@
         "problems": [
           {
             "layer": "global",
-            "message": "unknown field `sever`, expected `server`",
+            "message": "unknown field `sever`, expected `server` or `servers`",
             "line": 2,
-            "column": 34
+            "column": 9
           }
         ]
+      }
+    },
+    {
+      "name": "choosing puts the server first and keeps the entries",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"servers\":{\"mine\":{\"command\":\"x\"}}}",
+        "edits": [
+          {
+            "kind": "select",
+            "server": "mine"
+          }
+        ]
+      },
+      "response": {
+        "text": "{\n  \"server\": \"mine\",\n  \"servers\": {\n    \"mine\": {\n      \"command\": \"x\"\n    }\n  }\n}\n"
       }
     }
   ]

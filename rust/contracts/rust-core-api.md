@@ -819,7 +819,7 @@ or removing a command fails until the table changes in the same commit.
 | `lsp.serverConfiguration.plan` | Apply overrides to a launch plan, or plan a server of the user's own |
 | `lsp.serverConfiguration.scriptRun` | Plan one run of a tuning script: interpreter, standard input and bounds |
 | `lsp.serverConfiguration.applyScript` | Apply a tuning script's standard output to a launch plan |
-| `lsp.serverConfiguration.edit` | Edit and format a `servers.json` document |
+| `lsp.serverConfiguration.edit` | Edit and format a language's server configuration document |
 | `lsp.problems.query` | Filter, order, and group Problems tool-window diagnostics, count them by severity, and lay the tree rows out |
 | `lsp.references.query` | Group Find Usages locations by file and lay out the References tool window's visible rows, selection, and previous/next usages |
 | `lsp.references.lines` | Show the lines of References tool-window usages with highlighted usage ranges, as search results show theirs |
@@ -4188,19 +4188,20 @@ stored failure restarts the cooldown. Cases:
 `rust/fixtures/lsp/activation-policy-v1.json`.
 
 `lsp.serverConfiguration.*` implement the per-language server choice and its
-overrides. A `servers.json` document is `{ languages?: { <languageID>: {
-server? } }, servers?: { <key>: { displayName?, languages?, command?,
-arguments?, environment?, initializationOptions?, workspaceConfiguration?,
-script?: { path, command? } } } }`; unknown members are refused, and a document
-is at most 1 MiB. The layers, from weakest to strongest, are `global` (the
-host's user configuration directory), `project` (`.lithe/lsp/servers.json`) and
-`local` (`.lithe/lsp/servers.local.json`). The key of a plugin's server is
+overrides. Each language has its own document, `{ server?, servers?: { <key>: {
+displayName?, command?, arguments?, environment?, initializationOptions?,
+workspaceConfiguration?, script?: { path, command? } } } }`; `server` is the
+key of the chosen one, unknown members are refused, and a document is at most
+1 MiB. The layers, from weakest to strongest, are `global`
+(`<languageID>.json` in the host's user configuration directory), `project`
+(`.lithe/lsp/<languageID>.json`) and `local`
+(`.lithe/lsp/<languageID>.local.json`). The key of a plugin's server is
 `<pluginID>:<serverID>`; a key without `:` is a server of the user's own, which
-needs `command` and `languages`.
+needs `command`.
 
-`resolve` accepts `{ languageID, candidates: [{ pluginID, serverID, displayName
-}], layers: { global?, project?, local? }, projectCodeAllowed }`, each layer
-being the document's text. Without `projectCodeAllowed` the project's two
+`resolve` accepts `{ candidates: [{ pluginID, serverID, displayName }], layers:
+{ global?, project?, local? }, projectCodeAllowed }`, the candidates and the
+texts of the documents being one language's. Without `projectCodeAllowed` the project's two
 documents are ignored, since they can name programs. It returns `{ servers:
 [{ key, kind, displayName, pluginID? }], chosenBy?, missingChoice?, server?,
 overrides, script?, requiresTrust, problems }`. The strongest layer that names a
@@ -4224,8 +4225,7 @@ script's own or its `#!` line's, empty when neither names one; the host appends
 the script's path and writes `input` to standard input. `applyScript` accepts `{
 plan, output }` and returns `{ plan }`; blank output changes nothing, and any
 error leaves the host its unchanged plan. `edit` accepts `{ text?, edits?: [{
-kind: "select", languageID, server? } | { kind: "pluginEnabled", languageID,
-pluginID, serverID } | { kind: "setServer", server, value? }] }` and returns the
+kind: "select", server? } | { kind: "pluginEnabled", pluginID, serverID } | { kind: "setServer", server, value? }] }` and returns the
 formatted `{ text }`, keeping member order; no edits only formats. An invalid
 document is `invalid_request` whose `details` is JSON `{ message, line?, column?
 }`. Cases: `rust/fixtures/lsp/server-configuration-v1.json`.
@@ -6597,7 +6597,7 @@ approval record (the record stays when the removal failed), and
 `{ kind: "removeState" }` removes the state directory the plugin's programs
 wrote. `{ kind: "selectLanguageServer", languageIDs }` makes the plugin's server
 the user's choice for those languages: the host applies one `pluginEnabled` edit
-of `lsp.serverConfiguration.edit` per language to the user's global document and
+of `lsp.serverConfiguration.edit` to the user's global document of each and
 tells the user it can be changed back. A failed step does not stop the steps after it; the host reports every
 failure. `confirmInstall` records `enabled: true` only when the plugin has no
 choice, so a plugin disabled before an update stays disabled. `enable` records

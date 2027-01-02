@@ -3,12 +3,13 @@
 //!
 //! A language has candidates: the servers enabled plugins declare and the
 //! servers the user describes. Users choose one and override how it starts in
-//! `servers.json` documents of three layers: the host's user configuration
-//! directory, the project's shared `.lithe/lsp/servers.json`, and its
-//! machine-local `servers.local.json`. A script may compute the last overrides
-//! at each start. Core owns the document format, the choice, the merge and the
-//! bounds; the host reads and writes the files, runs the script and starts the
-//! process. No rule here depends on the name of a language or a server.
+//! the language's own document, `<languageID>.json`, of three layers: the
+//! host's user configuration directory, the project's shared `.lithe/lsp/`, and
+//! the machine-local `<languageID>.local.json` beside it. A script may compute
+//! the last overrides at each start. Core owns the document format, the choice,
+//! the merge and the bounds; the host reads and writes the files, runs the
+//! script and starts the process. No rule here depends on the name of a
+//! language or a server.
 
 use lithe_platform::{paths::is_absolute_path, Platform};
 use lithe_protocol::{CoreError, ErrorCode};
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Longest `servers.json` the host reads, in bytes.
+/// Longest configuration document the host reads, in bytes.
 pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 /// Longest standard output of a tuning script, in bytes.
 pub const MAX_SCRIPT_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -31,35 +32,27 @@ const MAX_TEXT_BYTES: usize = 32 * 1024;
 /// user's own server key cannot contain it, so the two never collide.
 const PLUGIN_KEY_SEPARATOR: char = ':';
 
-/// Where a `servers.json` document lives, from the weakest to the strongest.
+/// Where a language's document lives, from the weakest to the strongest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Layer {
     /// The user's configuration directory; applies to every project.
     Global,
-    /// `.lithe/lsp/servers.json`, shared through version control.
+    /// `.lithe/lsp/<languageID>.json`, shared through version control.
     Project,
-    /// `.lithe/lsp/servers.local.json`, this machine only.
+    /// `.lithe/lsp/<languageID>.local.json`, this machine only.
     Local,
 }
 
-/// One `servers.json` document.
+/// One document of one language.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Document {
-    #[serde(default)]
-    languages: BTreeMap<String, LanguageChoice>,
-    #[serde(default)]
-    servers: BTreeMap<String, ServerEntry>,
-}
-
-/// The user's choice for one language.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LanguageChoice {
     /// The key of the chosen server; absent means automatic.
     #[serde(default)]
     server: Option<String>,
+    #[serde(default)]
+    servers: BTreeMap<String, ServerEntry>,
 }
 
 /// How a server starts: a server of the user's own, or overrides of a
@@ -69,9 +62,6 @@ struct LanguageChoice {
 struct ServerEntry {
     #[serde(default)]
     display_name: Option<String>,
-    /// The languages a server of the user's own serves.
-    #[serde(default)]
-    languages: Option<Vec<String>>,
     #[serde(default)]
     script: Option<Script>,
     #[serde(flatten)]
@@ -216,15 +206,11 @@ fn parse(text: &str) -> Result<Document, (String, Option<(usize, usize)>)> {
 }
 
 fn validate(document: &Document) -> Result<(), String> {
-    if document.languages.len() > MAX_ENTRIES || document.servers.len() > MAX_ENTRIES {
-        return Err("At most 256 languages and 256 servers are allowed.".to_string());
+    if document.servers.len() > MAX_ENTRIES {
+        return Err("At most 256 servers are allowed.".to_string());
     }
-    for (language, choice) in &document.languages {
-        if !is_name(language) || choice.server.as_deref().is_some_and(|key| !is_name(key)) {
-            return Err(format!(
-                "languages.{language}: a name is empty or too long."
-            ));
-        }
+    if document.server.as_deref().is_some_and(|key| !is_name(key)) {
+        return Err("server: a name is empty or too long.".to_string());
     }
     for (key, entry) in &document.servers {
         let refuse = |message: &str| Err(format!("servers.{key}: {message}"));
@@ -235,15 +221,6 @@ fn validate(document: &Document) -> Result<(), String> {
                 .is_some_and(|name| !is_name(name))
         {
             return refuse("a name is empty or too long.");
-        }
-        if let Some(languages) = &entry.languages {
-            if key.contains(PLUGIN_KEY_SEPARATOR) {
-                return refuse("a plugin's server keeps the languages its plugin declares.");
-            }
-            if languages.len() > MAX_ENTRIES || !languages.iter().all(|language| is_name(language))
-            {
-                return refuse("languages must be language IDs.");
-            }
         }
         if let Err(message) = entry.overrides.validate() {
             return refuse(&message);
@@ -301,12 +278,11 @@ struct Layers {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ResolveRequest {
-    #[serde(rename = "languageID")]
-    language_id: String,
-    /// The plugins' servers, in the order automatic choice prefers them.
+    /// The plugins' servers of the language, in the order automatic choice prefers them.
     #[serde(default)]
     candidates: Vec<Candidate>,
-    /// The text of each document; an absent one does not exist.
+    /// The text of each of the language's documents; an absent one does not
+    /// exist.
     #[serde(default)]
     layers: Layers,
     /// Whether the user trusts the workspace. Without it the project's own
@@ -403,12 +379,12 @@ fn resolve(request: ResolveRequest) -> ResolveResponse {
             plugin_id: Some(candidate.plugin_id),
         })
         .collect();
-    servers.extend(custom_servers(&documents, &request.language_id));
+    servers.extend(custom_servers(&documents));
 
-    let choice = documents.iter().rev().find_map(|(layer, document)| {
-        let choice = document.languages.get(&request.language_id)?;
-        Some((*layer, choice.server.clone()?))
-    });
+    let choice = documents
+        .iter()
+        .rev()
+        .find_map(|(layer, document)| Some((*layer, document.server.clone()?)));
     let chosen = choice
         .as_ref()
         .and_then(|(_, key)| servers.iter().find(|server| server.key == *key));
@@ -452,9 +428,9 @@ fn resolve(request: ResolveRequest) -> ResolveResponse {
     }
 }
 
-/// The user's own servers of a language, by key. One needs a command and the
-/// language, and a stronger layer may supply either.
-fn custom_servers(documents: &[(Layer, Document)], language: &str) -> Vec<ListedServer> {
+/// The user's own servers, by key. One needs a command, which any layer may
+/// supply.
+fn custom_servers(documents: &[(Layer, Document)]) -> Vec<ListedServer> {
     let keys: BTreeSet<&String> = documents
         .iter()
         .flat_map(|(_, document)| document.servers.keys())
@@ -467,11 +443,10 @@ fn custom_servers(documents: &[(Layer, Document)], language: &str) -> Vec<Listed
                 .rev()
                 .filter_map(|(_, document)| document.servers.get(key))
                 .collect();
-            let languages = entries.iter().find_map(|entry| entry.languages.as_ref())?;
             let runnable = entries
                 .iter()
                 .any(|entry| entry.overrides.command.is_some());
-            if !runnable || !languages.iter().any(|served| served == language) {
+            if !runnable {
                 return None;
             }
             let name = entries.iter().find_map(|entry| entry.display_name.clone());
@@ -689,16 +664,12 @@ struct EditRequest {
 enum Edit {
     /// The user chose a server, or automatic choice without one.
     Select {
-        #[serde(rename = "languageID")]
-        language_id: String,
         #[serde(default)]
         server: Option<String>,
     },
     /// The user enabled a plugin that serves the language: it becomes the
     /// choice unless the user chose a server of their own.
     PluginEnabled {
-        #[serde(rename = "languageID")]
-        language_id: String,
         #[serde(rename = "pluginID")]
         plugin_id: String,
         #[serde(rename = "serverID")]
@@ -725,26 +696,22 @@ pub fn edit_command(payload: Value) -> Result<Value, CoreError> {
     };
     for edit in request.edits {
         match edit {
-            Edit::Select {
-                language_id,
-                server,
-            } => select(&mut root, language_id, server),
+            Edit::Select { server } => select(&mut root, server),
             Edit::PluginEnabled {
-                language_id,
                 plugin_id,
                 server_id,
             } => {
                 let own = root
-                    .get("languages")
-                    .and_then(|languages| languages.get(&language_id)?.get("server")?.as_str())
+                    .get("server")
+                    .and_then(Value::as_str)
                     .is_some_and(|key| !key.contains(PLUGIN_KEY_SEPARATOR));
                 if !own {
                     let key = format!("{plugin_id}{PLUGIN_KEY_SEPARATOR}{server_id}");
-                    select(&mut root, language_id, Some(key));
+                    select(&mut root, Some(key));
                 }
             }
             Edit::SetServer { server, value } => {
-                set_member(&mut root, "servers", server, value.map(Value::Object));
+                set_server(&mut root, server, value.map(Value::Object));
             }
         }
     }
@@ -754,15 +721,25 @@ pub fn edit_command(payload: Value) -> Result<Value, CoreError> {
     Ok(json!({ "text": text }))
 }
 
-fn select(root: &mut Map<String, Value>, language: String, server: Option<String>) {
-    let value = server.map(|server| json!({ "server": server }));
-    set_member(root, "languages", language, value);
+/// Sets the chosen server as the document's first member, or removes it.
+fn select(root: &mut Map<String, Value>, server: Option<String>) {
+    match server {
+        Some(server) if root.contains_key("server") => {
+            root.insert("server".to_string(), json!(server));
+        }
+        Some(server) => {
+            root.shift_insert(0, "server".to_string(), json!(server));
+        }
+        None => {
+            root.shift_remove("server");
+        }
+    }
 }
 
-/// Sets or removes one member of a section, dropping a section left empty.
-fn set_member(root: &mut Map<String, Value>, section: &str, key: String, value: Option<Value>) {
+/// Sets or removes one server entry, dropping `servers` left empty.
+fn set_server(root: &mut Map<String, Value>, key: String, value: Option<Value>) {
     let members = root
-        .entry(section)
+        .entry("servers")
         .or_insert_with(|| Value::Object(Map::new()));
     let Value::Object(members) = members else {
         return;
@@ -776,7 +753,7 @@ fn set_member(root: &mut Map<String, Value>, section: &str, key: String, value: 
         }
     }
     if members.is_empty() {
-        root.shift_remove(section);
+        root.shift_remove("servers");
     }
 }
 

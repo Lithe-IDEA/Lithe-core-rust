@@ -791,7 +791,7 @@ pub enum LspCommand {
     /// Applies a tuning script's answer to a launch plan
     /// (`lsp.serverConfiguration.applyScript`).
     ServerConfigurationApplyScript,
-    /// Edits and formats a `servers.json` document (`lsp.serverConfiguration.edit`).
+    /// Edits and formats one language’s server configuration (`lsp.serverConfiguration.edit`).
     ServerConfigurationEdit,
     /// Filters, orders, and groups Problems tool-window diagnostics and lays the tree rows out
     /// (`lsp.problems.query`).
