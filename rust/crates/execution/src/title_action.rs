@@ -43,7 +43,9 @@ pub(crate) enum TitleConfiguration {
     ModelNotLoaded { failed: bool },
     /// The instance's model is loaded; `debuggable` says the run declares a debug adapter.
     ModelLoaded { debuggable: bool },
-    /// An enabled plugin plans this application directly, without a build model.
+    /// An enabled plugin starts this run without a build model: an application it
+    /// plans directly, or a declared type. `debuggable` says the plugin supplies
+    /// debugging for it.
     Application { debuggable: bool },
     /// A built-in process run, such as a shell script or a program; it needs
     /// no model and has no debug adapter.

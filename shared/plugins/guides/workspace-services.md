@@ -32,7 +32,9 @@ Show errors with their original paths and positions. Show pending and
 unavailable states explicitly. Ask for an actual build when project-wide
 verification is required. For a build, use `build/inspect` and select an
 existing task. If an explicit wait returns `finished:false`, query
-`operations/list` or read the operation's output before deciding what to do.
+`operations/list` to inspect its terminal `state` / `failureKind` / `errorCount`,
+call `diagnostics/read` with that `operationID` to fetch structured compilation
+errors, or read the operation's output before deciding what to do.
 Never restart on an expired ID or infer success from a text filter.
 
 [Parameters, limits, permissions and response states](../contract/v1/README.md#workspace-diagnostics-navigation-and-executions)

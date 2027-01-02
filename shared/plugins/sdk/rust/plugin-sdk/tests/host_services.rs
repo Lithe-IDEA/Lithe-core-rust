@@ -4,6 +4,7 @@
 mod common;
 
 use common::{Host, WAIT};
+use lithe_plugin_sdk::theme::{Appearance, Theme};
 use lithe_plugin_sdk::{
     is_credential_key, Backend, Cancellation, FunctionError, HostPath, ProcessRoot, SdkError,
     WorkspaceContext, HOST_ERROR_CODES,
@@ -597,6 +598,78 @@ fn watching_a_document_delivers_its_changes() {
     );
     let event = subscription.recv_timeout(WAIT).expect("an event");
     assert_eq!(event.event(), &change);
+}
+
+#[test]
+fn a_download_reports_its_file() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let starting = background(move || {
+        host.network().download(
+            &context(),
+            json!({ "url": "https://example.test/a.zip", "path": "downloads/a.zip" }),
+        )
+    });
+    let request = session.take("lithe/host/network/download");
+    assert_eq!(
+        request["params"],
+        json!({
+            "url": "https://example.test/a.zip", "path": "downloads/a.zip",
+            "context": context().to_value(),
+        })
+    );
+    session.reply(&request, json!({ "subscriptionID": "s1" }));
+    let subscription = done(&starting).unwrap();
+    let finished = json!({ "state": "finished", "path": "/state/downloads/a.zip", "bytes": 3 });
+    session.host.notify(
+        "lithe/host/subscriptions/notify",
+        json!({ "subscriptionID": "s1", "sequence": 1, "event": finished }),
+    );
+    let event = subscription.recv_timeout(WAIT).expect("an event");
+    assert_eq!(event.event(), &finished);
+}
+
+#[test]
+fn themes_are_registered_for_a_context() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let registering = background(move || {
+        host.themes()
+            .register(&context(), &[Theme::new("dusk", "Dusk", Appearance::Dark)])
+    });
+    let request = session.take("lithe/host/themes/register");
+    assert_eq!(
+        request["params"],
+        json!({
+            "themes": [{ "version": 1, "id": "dusk", "name": "Dusk", "type": "dark" }],
+            "context": context().to_value(),
+        })
+    );
+    session.reply(&request, json!({ "subscriptionID": "s1" }));
+    done(&registering).unwrap();
+}
+
+#[test]
+fn editor_providers_are_registered_for_a_context() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let params = json!({
+        "id": "coverage", "selector": { "languages": ["sample"] },
+        "providers": { "hover": { "function": "sample.hover" } },
+    });
+    let registering = {
+        let params = params.clone();
+        background(move || host.editor().register_providers(&context(), params))
+    };
+    let request = session.take("lithe/host/editor/registerProviders");
+    let mut expected = params;
+    expected["context"] = context().to_value();
+    assert_eq!(request["params"], expected);
+    session.reply(&request, json!({ "subscriptionID": "s1" }));
+    assert_eq!(done(&registering).unwrap().id(), "s1");
 }
 
 #[test]
@@ -1964,6 +2037,27 @@ fn staged_changes_list_the_next_commit() {
     assert_eq!(params, json!({ "context": context().to_value() }));
     assert_eq!(code(changes), "sdk.host.invalidResult");
     session.close();
+}
+
+#[test]
+fn diagnostics_read_by_operation_id_uses_current_context() {
+    let backend = Backend::new("test-backend");
+    let host = backend.handle().host();
+    let mut session = Session::start(backend);
+    let calling = background(move || {
+        host.diagnostics()
+            .read(&context(), json!({"operationID":"op-1","severity":"error"}))
+    });
+    let request = session.take("lithe/host/diagnostics/read");
+    assert_eq!(
+        request["params"],
+        json!({"context":context().to_value(),"operationID":"op-1","severity":"error"})
+    );
+    session.reply(&request, json!({"operationID":"op-1","errorCount":1}));
+    assert_eq!(
+        done(&calling).unwrap(),
+        json!({"operationID":"op-1","errorCount":1})
+    );
 }
 
 #[test]

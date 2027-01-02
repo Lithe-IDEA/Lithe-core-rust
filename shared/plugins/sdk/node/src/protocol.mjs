@@ -72,6 +72,8 @@ export const HOST_METHODS = Object.freeze({
   workspaceSetDirectoryTypes: 'lithe/host/workspace/setDirectoryTypes',
   workspaceSetDirectoryMarks: 'lithe/host/workspace/setDirectoryMarks',
   networkRequest: 'lithe/host/network/request',
+  networkDownload: 'lithe/host/network/download',
+  themesRegister: 'lithe/host/themes/register',
 
   credentialsGet: 'lithe/host/credentials/get',
   credentialsSet: 'lithe/host/credentials/set',
@@ -104,6 +106,7 @@ export const HOST_METHODS = Object.freeze({
   documentsSaveAs: 'lithe/host/documents/saveAs',
   documentsClose: 'lithe/host/documents/close',
   editorRegisterActions: 'lithe/host/editor/registerActions',
+  editorRegisterProviders: 'lithe/host/editor/registerProviders',
   editorGetActive: 'lithe/host/editor/getActive',
   editorGetSelections: 'lithe/host/editor/getSelections',
   editorApplyEdits: 'lithe/host/editor/applyEdits',

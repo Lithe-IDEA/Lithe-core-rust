@@ -498,7 +498,8 @@ func (h *Host) Diagnostics() *WorkspaceDiagnostics { return &WorkspaceDiagnostic
 // WorkspaceDiagnostics operates on published workspace diagnostics and document checks.
 type WorkspaceDiagnostics struct{ host *Host }
 
-// Read requires diagnostics.read. Read published workspace diagnostics.
+// Read requires diagnostics.read. Read published workspace diagnostics, or structured
+// compilation errors for one retained execution when operationID is supplied.
 func (s *WorkspaceDiagnostics) Read(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return s.host.scoped(methodDiagnosticsRead, context, params)
 }
@@ -1491,6 +1492,22 @@ func (e *Editor) RegisterActions(context WorkspaceContext, params any) (*Subscri
 	return e.host.subscribe(methodEditorActions, value)
 }
 
+// RegisterProviders registers language features and decorations (id, selector,
+// providers) answered by this backend's functions; disposing the subscription
+// removes them. Register again to have the host ask for an unchanged document
+// anew. Ask [Host.Capabilities] for services.editor.options.providerTypes
+// first. Permission editor.providers.
+func (e *Editor) RegisterProviders(context WorkspaceContext, params any) (*Subscription, error) {
+	value, err := toValue(params)
+	if err != nil {
+		return nil, invalidHostParams()
+	}
+	if value, err = withContext(context, value); err != nil {
+		return nil, err
+	}
+	return e.host.subscribe(methodEditorProviders, value)
+}
+
 // Preview is Markdown and HTML previews.
 type Preview struct{ host *Host }
 
@@ -1887,4 +1904,40 @@ func (h *Host) Network() *Network { return &Network{host: h} }
 // Request: Send a bounded HTTP request with host proxy policy. Permission network.request.
 func (w *Network) Request(context WorkspaceContext, params any) (json.RawMessage, error) {
 	return w.host.scoped(methodNetworkRequest, context, params)
+}
+
+// Download writes the answer to a GET request to a file below the context's
+// state directory: url, path, headers?, timeoutMilliseconds?, maximumBytes?,
+// sha256?. It returns once the download started. Its events have the state
+// "progress", then one "finished" or "failed"; disposing the subscription
+// cancels the download. Permission network.request.
+func (w *Network) Download(context WorkspaceContext, params any) (*Subscription, error) {
+	value, err := toValue(params)
+	if err != nil {
+		return nil, invalidHostParams()
+	}
+	if value, err = withContext(context, value); err != nil {
+		return nil, err
+	}
+	return w.host.subscribe(methodNetworkDownload, value)
+}
+
+// Themes offers themes made while the backend runs.
+type Themes struct{ host *Host }
+
+// Themes returns the runtime theme service.
+func (h *Host) Themes() *Themes { return &Themes{host: h} }
+
+// Register makes themes selectable as plugin:<plugin ID>:<theme ID> until the
+// subscription is disposed or the workspace closes. One with the ID of a theme
+// in the manifest stands in for it. Permission themes.register.
+func (t *Themes) Register(context WorkspaceContext, themes []ThemeDefinition) (*Subscription, error) {
+	value, err := toValue(map[string]any{"themes": themes})
+	if err != nil {
+		return nil, invalidHostParams()
+	}
+	if value, err = withContext(context, value); err != nil {
+		return nil, err
+	}
+	return t.host.subscribe(methodThemesRegister, value)
 }

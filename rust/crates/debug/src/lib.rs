@@ -15,7 +15,7 @@ mod transport_lifecycle;
 mod types;
 mod variable_paging;
 
-pub use backend_start::decode_backend_configuration_command;
+pub use backend_start::{decode_backend_configuration_command, is_host_argument};
 pub use breakpoint_relocation::{relocate_breakpoints, RelocateBreakpointsRequest};
 pub use disassembly_paging::{plan_disassembly_window, reduce_disassembly_page};
 pub use endpoint::validate_adapter_endpoint;

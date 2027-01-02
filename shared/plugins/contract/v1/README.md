@@ -182,7 +182,7 @@ The optional [theme contributions](#theme-contributions) field is also valid on 
 | `executionProviders` | At most one run/test provider per declared language. |
 | `settings` | User-adjustable plugin options. |
 | `ui` | Host-rendered tool windows, commands and [native terminal providers](#native-terminal-providers). |
-| `contributes` | Optional [theme and color contributions](#theme-contributions) with UI 0. |
+| `contributes` | Optional [themes and colors](#theme-contributions) and [snippets](#snippet-contributions) with UI 0. |
 | `buildSystems` | Project-level build tools. |
 | `commandInstallers` | How the host installs a bare command a launch, agent CLI, required tool definition or packaged build provider needs. Requires `commandInstallers: 0` or `1` and `commands.install`; see [Command installers](#command-installers). |
 | `managedRuntimes` | Pinned dependencies qualified by a packaged backend and installed in host-owned storage independent of plugin version; requires `managedRuntimes: 0` and `runtimes.install`; see [Managed runtimes](#managed-runtimes). |
@@ -1964,6 +1964,7 @@ Older hosts that do not advertise this capability reject
 | `credentials.store` | the backend uses the [credentials host service](#host-services); refused without a `backend` |
 | `workspace.metadata` | the backend uses the [workspace host service](#workspace-contexts-and-capability-discovery); refused without `backend` |
 | `editor.actions` | the backend registers independent editor actions; requires `backend` and `documents.read`, grants only `editor/registerActions`, not document edits or domain execution |
+| `themes.register` | the backend offers [runtime themes](#runtime-themes); requires `backend`, grants only `themes/register` and selects no theme |
 | `editor.providers` | the backend supplies [editor language features](#editor-language-feature-providers) for matching files; requires `backend` and `documents.read`, grants only `editor/registerProviders`, not document edits |
 | `terminal.provide` | exactly when `ui.terminalProviders` is present; [native providers](#native-terminal-providers) only, no backend method |
 | `terminal.create` | the backend creates and manages its own [native terminals](#plugin-owned-native-terminals), including bounded display history for reopen; requires `backend` |
@@ -3410,6 +3411,59 @@ saved value that no longer fits the type, such as a choice the plugin
 removed, is `plugin.build.invalidRunConfiguration` with `field:
 "values.<fieldID>"`; a type the plugin no longer declares is
 `plugin.build.unavailable`.
+
+**Debug.** A type without `debug` only runs. With it, the host offers Debug
+for its configurations, and a plugin may use `run/ensureConfiguration` with
+`start: "debug"` on it. It takes exactly one of two forms:
+
+```json
+"debug": {
+  "adapter": "delve",
+  "configuration": {
+    "mode": "debug",
+    "program": "${field:package}${field:file}",
+    "buildFlags": ["${optionArguments}", "${field:race}"],
+    "args": ["${userArguments}"]
+  }
+}
+```
+
+```json
+"debug": {
+  "configurationType": "java",
+  "arguments": ["run", "--debug-port=${debugPort}", "${field:script}", "${userArguments}"]
+}
+```
+
+- **An adapter launches the program.** `adapter` is the ID of one of this
+  plugin's [debug adapters](#debug-adapters) that serves `launch`, and
+  `configuration` holds its DAP launch arguments: 1 byte to 16 KiB, at most 8
+  levels deep. Its strings take `${workingDirectory}`, the absolute working
+  directory, and `${field:<id>}`, the field's own value rather than its
+  `arguments`. Both can be part of a longer string. A hidden or empty field is
+  empty text, and a string whose variables leave it empty is left out with its
+  key. A `checkbox` must be the whole string and gives `true`, or is left out
+  while off. As a whole list item, `${userArguments}`, `${optionArguments}`,
+  `${optionArguments:<id>}` and a field of kind `arguments` become any number
+  of items; there any other field gives the arguments it passes on the command
+  line. Core adds `cwd` unless the declaration sets it, and merges `env`: the
+  adapter's default, then the declaration's, then the configuration's. The
+  host owns `noDebug` and every key that starts with `__`.
+- **The host attaches to the program.** The build tool runs `arguments`
+  instead of the type's own, under the same rules, and passes `${debugPort}`,
+  the local port the host chose, to the program. The host then attaches the
+  registered adapter whose public type is `configurationType`, which may
+  belong to another plugin. `${debugPort}` is known nowhere else in a type.
+- A type that takes program arguments must pass `${userArguments}` in its
+  `debug` too. Before-launch tasks have no `debug`.
+
+The plan request adds `debug: {port?}`, with a port exactly for the second
+form, and the plan adds `debug: {adapter, configuration}` or
+`debug: {configurationType}`. `adapter` is `<pluginID>/<adapterID>`. For an
+adapter the host does not start the plan's command. The items of
+`runConfig.configurationTypes` carry the same `debug` without the
+configuration. Fixture:
+`fixtures/run-configuration-types/run-type-debug.plugin.json`.
 
 The type's text is translated in the package's `l10n/<language>.json` under
 `runConfigurationTypes.<buildSystemID>.<typeID>`: `displayName`,
@@ -9218,6 +9272,8 @@ and frequency limits. Native hosts must own all tasks and release their leases.
 | `workspace/setDirectoryTypes` | `workspace.directoryMarks` | `types` (`[{id,name,tag?,icon,color,tintBg?,tintText?,inheritBg?,excludeIndexing?,readOnlyHint?,matchGlob?}]`, max 32; `id` starts with `plugin.`) | `{count}` |
 | `workspace/setDirectoryMarks` | `workspace.directoryMarks` | `marks` (`[{path,role,color?}]`, max 500; `role` is a built-in role or `plugin.*` type ID) | `{count}` |
 | `network/request` | `network.request` | `url,method?,headers?,body?,timeoutMilliseconds?,maximumResponseBytes?` | `{status,headers,body,encoding}` |
+| `network/download` | `network.request` | `url,path,headers?,timeoutMilliseconds?,maximumBytes?,sha256?` | `{subscriptionID}` |
+| `themes/register` | `themes.register` | `themes` | `{subscriptionID}`; see [Runtime themes](#runtime-themes) |
 
 Quick-pick `items` contains at most 1000 objects `{id,label,description?,detail?,picked?}`.
 IDs are unique credential keys (1–128 ASCII letters, digits, `.`, `_`, `:`, `-`).
@@ -9364,8 +9420,41 @@ Oversized responses return `limitExceeded`; transport errors are `failed` with
 no URL/query/header/body details. Cancellation and timeout use the existing
 `cancelled` and `timeout` codes. Closing context/session cancels in-flight I/O.
 Remote backend callers may request desktop HTTP; resource operations still
-refuse remote authority. Downloads to files and authentication sessions are
-not part of this method.
+refuse remote authority. Authentication sessions are not part of this method.
+
+`network/download` writes the body of a GET request to a file, for content
+that does not fit in a message. URL and header rules are those of
+`network/request`, including what it grants.
+
+- `path` is a portable relative path of at most 1024 bytes below the
+  context's `stateDirectory`; missing parent directories are created.
+  Names Windows cannot store are refused on every system, and so is a path
+  that leaves the directory through a link. A file already there is replaced
+  only after the whole download succeeded.
+- `timeoutMilliseconds` covers the whole download: 1–3600000, default 600000.
+  `maximumBytes` is 1–4294967296, default 536870912. `sha256` is the expected
+  digest in 64 lowercase hexadecimal digits.
+- The method returns at once. Progress and the one final event arrive through
+  `lithe/host/subscriptions/notify`; `subscriptions/dispose` cancels the
+  download, and so do closing the context and the session. Nothing is sent
+  after disposal or after the final event, which also ends the subscription.
+- Redirects are followed, at most 10, never from HTTPS to HTTP. A redirect to
+  another origin keeps only the plugin's `Accept`, `Accept-Encoding`,
+  `Accept-Language` and `User-Agent` headers, so credentials stay with the origin they were for.
+
+| `state` | Other fields |
+| --- | --- |
+| `progress` | `receivedBytes`, and `totalBytes` when the server states it; at most about twice a second |
+| `finished` | `status`, `headers`, `path` (absolute), `bytes`, `sha256` |
+| `failed` | `code` and `message` as of a failed host call, `reason?`, `status?` |
+
+`reason` is `httpStatus` when the final answer is not 2xx (`status` holds it),
+`checksumMismatch`, or `network`. A failed, cancelled or timed-out download
+leaves no file of its own and keeps an earlier one. One larger than
+`maximumBytes` is `limitExceeded`, and so is a fifth download at a time in one
+session, which the method itself refuses. The host asks for the content without
+a content encoding, so the file, the sizes and the digest are those of the
+bytes the server publishes. Errors and logs hold no URL, query or header.
 
 #### Workspace actions and live plugin settings
 
@@ -9881,7 +9970,7 @@ signed 32-bit integer. `limit` is 1–100 (default 20), `waitMilliseconds` is
 
 | Method | Permission | Additional parameters | Result |
 | --- | --- | --- | --- |
-| `diagnostics/read` | `diagnostics.read` | `path?`, `severity?` (error by default, warning, information, hint or all), `limit?` | `{diagnostics,state,verified:false,truncated}`. State is snapshot, building or unavailable. No build is triggered. |
+| `diagnostics/read` | `diagnostics.read` | `operationID?`, `path?`, `severity?` (error by default, warning, information, hint or all), `limit?` | Without `operationID`, returns workspace snapshot `{diagnostics,state,verified:false,truncated}` (`snapshot`, `building`, or `unavailable`; no build is triggered). With `operationID`, reads structured diagnostics captured for that retained execution (including builds or runs that took longer than 5 s) and returns `{operationID,state,exitCode,failureKind?,message?,errorCount,diagnostics,truncated}`, or domain refusal `OPERATION_EXPIRED` / `NOT_FOUND`. |
 | `diagnostics/checkDocument` | `diagnostics.check` | `path`, `limit?`, `waitMilliseconds?` (default 2000) | `{scope:"document",state,verified,documentVersion?,diagnostics,truncated}`. See verification below. |
 | `symbols/query` | `symbols.read` | `kind`, `limit?`. For definition or references add `path,line,column`. For document add `path`. For workspace add a nonblank `query` up to 128 characters. | `{locations,origin,truncated}` for positions or `{symbols,origin,truncated}` for names. Origin is languageServer or fileLocal (same-file approximation). |
 | `build/inspect` | `build.model.read` | `section?` (summary by default, projects, targets, modelTasks, declaredTasks, options), `instanceID?` (required for details), `projectID?` (projects, targets or modelTasks only), `offset?` (default 0), `limit?` | Summary `instances` with identities, loading flags and counts, or detail `items` with corresponding IDs and attributes. Both carry `selected,section,offset,hasMore,nextOffset?,truncated`. |
@@ -9891,7 +9980,7 @@ signed 32-bit integer. `limit` is 1–100 (default 20), `waitMilliseconds` is
 | `run/listConfigurations` | `run.configurations.read` | None | `{loading,configurations:[{configurationID,name,category,ready}]}`. No arguments or environment. |
 | `run/startConfiguration` | `run.configurations.execute` | `configurationID,waitMilliseconds?` | Starts an existing user configuration and returns its execution. |
 | `run/restartOperation` | `run.configurations.execute` | `operationID,waitMilliseconds?` | Restarts a retained terminal run under a new ID. |
-| `operations/list` | `operations.read` | None | `{operations}` with the latest retained execution, if any. |
+| `operations/list` | `operations.read` | None | `{operations}` with the latest retained execution, if any; terminal failed or cancelled executions may include `failureKind`, `errorCount`, and `message`. |
 | `operations/readOutput` | `operations.read` | `operationID` and either `cursor?` or filters `tailLines?` (1–4000), `level?` (error, warning, errorOrWarning), `contains?` (up to 256 characters) | Execution with `output` plus `nextCursor,reset,hasMore` for pages or `truncated` for filters. Filters select recent matching text without inferring a build result. |
 | `operations/stop` | `operations.stop` | `operationID` | Requests cancellation of this exact execution and returns its state. |
 
@@ -9917,10 +10006,13 @@ completed, failed and cancelled. Without a wait, builds return after reserving
 an execution and runs wait at most five seconds for launch. An explicit wait
 returns `finished`. A completed wait may also return `errorCount`, up to five
 `diagnostics`, `truncated` and `failureKind` (diagnostics, execution or
-cancelled). Missing diagnostics mean the provider supplied no structured
-evidence. Closing the project expires all IDs. A new execution replaces the
-previous one. Inspect the retained execution after a timeout before retrying
-any write.
+cancelled). When an execution outlives the five-second wait, `operations/list`
+still reports its terminal `failureKind`, `errorCount` and `message` summary,
+and `diagnostics/read` with that `operationID` returns its captured structured
+diagnostics (up to `limit`, 32 KiB JSON budget) without re-running the task.
+Missing diagnostics mean the provider supplied no structured evidence. Closing
+the project expires all IDs. A new execution replaces the previous one. Inspect
+the retained execution after a timeout before retrying any write.
 
 The host uses the standard errors `plugin.host.permissionDenied`,
 `plugin.host.invalidParams`, `plugin.host.unsupportedOption`,
@@ -10050,9 +10142,9 @@ action runs a target) without writing `.lithe/run/plugin/` files directly:
 - `start` (optional `"none" | "run" | "debug"`, default `"none"`): when `"run"`
   or `"debug"`, selects and launches `configurationID` through the host's
   configured launcher (honoring user-edited options and before-launch steps).
-  `"debug"` on a type without `launcher.debugConfigurationType`, or launching in
-  an untrusted workspace, fails with `plugin.host.preconditionFailed` before
-  creating any file.
+  `"debug"` on a type with neither `launcher.debugConfigurationType` nor
+  `debug`, or launching in an untrusted workspace, fails with
+  `plugin.host.preconditionFailed` before creating any file.
 - Unknown top-level options fail with `plugin.host.unsupportedOption`. Older
   hosts omit `lithe/host/run/ensureConfiguration` from `getCapabilities` and
   answer `plugin.host.unavailable` (`-32601`).
@@ -10346,7 +10438,11 @@ per workspace context:
     "semanticTokens": {"function": "keys.tokens",
       "legend": {"tokenTypes": ["property", "string"], "tokenModifiers": ["declaration"]}},
     "colorDecorations": {"function": "rainbow.decorate",
-      "colorLegend": [{"id": "depth-0", "light": "#B03060", "dark": "#F08AAA"}]}
+      "colorLegend": [{"id": "depth-0", "light": "#B03060", "dark": "#F08AAA"}]},
+    "lineDecorations": {"function": "coverage.decorate",
+      "styleLegend": [{"id": "covered",
+        "background": {"light": "#E6F4EA", "dark": "#1E3A2A"},
+        "gutter": {"light": "#34A853", "dark": "#57BB6B"}}]}
   }
 }
 ```
@@ -10364,7 +10460,7 @@ per workspace context:
   plugin across contexts; duplicate IDs in a context are refused.
 - `providers` maps a provider type to its function and any type-specific options. The Lithe desktop host routes
   `definition`, `hover`, `completion`, `codeLens`, `foldingRange`,
-  `semanticTokens`, `colorDecorations` and `documentLink`. Completion may add 1 to 16
+  `semanticTokens`, `colorDecorations`, `lineDecorations` and `documentLink`. Completion may add 1 to 16
   single-character `triggerCharacters`; semantic tokens must add their
   `legend` (at most 64 types and 64 modifiers). `colorDecorations` adds a
   `colorLegend` of 1 to 64 unique `{id, light, dark}` entries; each color is
@@ -10372,13 +10468,19 @@ per workspace context:
   nonempty, single-line, zero-based UTF-16 ranges. Ranges from one source may
   touch but must not overlap. Each provider result is limited to 10,000 ranges.
   A merged answer accepts at most 64 sources and 10,000 input ranges total;
-  its output is limited to 10,000 ranges and 1 MiB. A type
-  outside the host's
+  its output is limited to 10,000 ranges and 1 MiB. `lineDecorations` adds a
+  `styleLegend` of 1 to 64 unique entries with a `background`, a `gutter` or
+  both, each `{light, dark}`. The provider returns
+  `{decorations: [{startLine, endLine, styleId}]}`, zero-based and inclusive,
+  at most 10,000 and without overlap. `background` fills the whole lines
+  behind the text, the selection and the host's own marks; `gutter` draws a
+  bar beside them. A type outside the host's
   `providerTypes` fails with `unsupportedOption` and
   `details.option: "providers.<type>"` before anything is registered.
   Diagnostics are not a provider type.
 - The [`colorDecorations` registration and result schema](editor-color-decorations.schema.json)
-  describes the provider-specific JSON shape. Registration itself remains a
+  and the [`lineDecorations` one](editor-line-decorations.schema.json)
+  describe the provider-specific JSON shapes. Registration itself remains a
   runtime `editor/registerProviders` request and is validated by Core, not a
   plugin manifest field.
 - The host calls the function through `lithe/function/invoke` with the
@@ -10391,7 +10493,8 @@ per workspace context:
   `CompletionItem[] | CompletionList | null` (no `data`, `command` or resolve
   round trip), `CodeLens[] | null`, `FoldingRange[] | null`,
   `SemanticTokens | null` indexed by the registered legend,
-  `{decorations: [{range, colorId}]}` for `colorDecorations`, and
+  `{decorations: [{range, colorId}]}` for `colorDecorations`,
+  `{decorations: [{startLine, endLine, styleId}]}` for `lineDecorations`, and
   `DocumentLink[] | null` with absolute targets. Every code lens carries its
   `command`, whose `command` is a function of the same plugin and whose
   `arguments` holds at most one params object; a click calls that function
@@ -10412,7 +10515,12 @@ per workspace context:
   Unicode code-point order; the lexicographically earliest source wins at
   each UTF-16 position, and later ranges are clipped to uncovered portions.
   The merged result is sorted by line and start position and contains resolved
-  light/dark colors. A plugin location equal to one already kept is
+  light/dark colors. Line decorations are merged the same way with
+  `kind: "mergeLineDecorations"`, per line and separately for backgrounds and
+  gutter bars: the earliest source that colors a line there wins, and
+  adjacent lines of one color are joined. To show new data for an unchanged
+  document, such as a finished coverage run, dispose the registration and
+  register again; the host then asks anew. A plugin location equal to one already kept is
   dropped. The merge is Core command `plugins.editorProviders.decode` with
   `kind: "mergeDefinitions"`, so every host merges definitions alike.
 - Validation is shared Core command `plugins.editorProviders.decode`. Cases:
@@ -11054,6 +11162,7 @@ addition reject the unknown field at installation. Omitting it changes nothing.
   overrides address it as `plugin.<plugin ID>.<id>`. The ordinary
   `--lithe-*` variables are unchanged. A theme switch delivers the existing
   `ui.themeChanged` notification even within one appearance.
+* `contributes.snippets` holds [editor snippets](#snippet-contributions).
 * At least one section must be nonempty. Invalid structure, identity, bounds
   or duplicate local IDs produce `plugin.manifest.invalid` and prevent
   admission. Missing permission produces `plugin.permission.undeclared`.
@@ -11065,6 +11174,48 @@ addition reject the unknown field at installation. Omitting it changes nothing.
   [Go](../../sdk/go/README.md), [Node](../../sdk/node/README.md) and
   [Java](../../sdk/java/README.md). They serialize data for packaging. The
   host remains responsible for validation, errors, logging and lifecycle.
+
+### Snippet contributions
+
+`contributes.snippets` holds up to 512 pieces of text that editor completion
+offers, with the same `requires.ui: 0` and `ui.contribute`. No backend runs.
+See the [example](fixtures/manifest/snippets.plugin.json). Each entry has:
+
+| Field | Meaning |
+| --- | --- |
+| `prefix` | The word that offers the snippet: 1–64 characters without white space |
+| `body` | The text, at most 16 KiB, in LSP snippet syntax: `$1`, `${1:default}`, `${1\|one,two\|}`, and `$0` for the last place. Variables are not replaced |
+| `description` | Optional; one line of at most 256 characters shown beside the prefix |
+| `languages` | 1–32 language IDs the snippet is offered in, compared without case |
+
+A snippet is offered where the text before the caret ends in the start of its
+prefix, without regard to case, and at the start of a word. On an empty place
+every snippet of the language is offered. Accepting one replaces what was
+typed; its later lines get the indentation of the line it is inserted in.
+Tab visits the numbered places in order, Shift+Tab goes back, and a repeated
+number shows the text the first one had. Editing elsewhere, Escape or reaching
+the last place ends this. The same holds for a completion item with
+`insertTextFormat: 2` from a language server or a completion provider.
+
+Which requests offer snippets is the host's choice. The Lithe desktop app
+offers them when the user asks for completion, and while typing only as part of
+a request that a plugin's completion provider answers alone.
+
+### Runtime themes
+
+A backend can offer themes it made, for example from a file of another tool,
+with `lithe/host/themes/register` and the permission `themes.register`.
+`{context, themes}` takes 1–16 theme documents, at most 1 MiB together, under
+the rules of `contributes.themes`. The user selects one as
+`plugin:<plugin ID>:<id>`, like a declared theme, in every window.
+
+The themes stay until `subscriptions/dispose`, or until the context or the
+session closes; to change them, register again and dispose the old subscription.
+A registered theme stands in for a declared one with its ID. A session holds at
+most 4 registrations, a fifth is `limitExceeded`. While a selected theme is not
+registered, the window uses the built-in one of the same appearance, so a theme
+that must be there at startup belongs in the manifest. Registering a theme
+selects nothing.
 
 ## Host-owned workbench UI
 

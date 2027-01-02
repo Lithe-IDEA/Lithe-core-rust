@@ -14,6 +14,23 @@ pub struct Contributions {
     /// Local IDs exposed as CSS variables to the owner's pages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colors: Vec<Color>,
+    /// Offered by editor completion without a running backend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snippets: Vec<Snippet>,
+}
+
+/// Text offered for a prefix in some languages.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snippet {
+    /// The word that offers the snippet.
+    pub prefix: String,
+    /// Text in LSP snippet syntax.
+    pub body: String,
+    /// Shown next to the prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Language IDs the snippet is offered in.
+    pub languages: Vec<String>,
 }
 
 /// The appearance slot a theme may occupy.
@@ -124,4 +141,18 @@ fn contributions_round_trip() {
     );
     let dusk = Theme::new("dusk", "Dusk", Appearance::Dark);
     assert_eq!(dusk.id, data.themes[0].id);
+}
+
+#[test]
+fn snippets_round_trip() {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../contract/v1/fixtures/manifest/snippets.plugin.json"
+    ))
+    .unwrap();
+    let data: Contributions = serde_json::from_value(manifest["contributes"].clone()).unwrap();
+    assert_eq!(data.snippets[0].prefix, "forr");
+    assert_eq!(
+        serde_json::to_value(&data).unwrap(),
+        manifest["contributes"]
+    );
 }

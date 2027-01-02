@@ -150,6 +150,9 @@ Lithe 的调试控制台有输入行和补全弹窗。补全来自适配器的 D
 - 名字写错或使用契约未定义的字段是 `plugin.manifest.invalid`；两者都不声明时，适配器按默认行为运行。完整字段和限制以契约的
   [Adapter features and defaults](../contract/v1/README.md#adapter-features-and-defaults)为准。
 
+插件自己声明的构建系统运行配置类型（`runConfigurationTypes`）也可以调试，不需要后端：在类型里写 `debug.adapter`，由本插件支持 `launch` 的适配器启动程序，
+或者写 `debug.configurationType`，让运行照常启动、宿主再连接它打开的调试端口。两种写法的字段见契约的 [Build system types](../contract/v1/README.md#build-system-types)。
+
 插件有后端（`requires.backend`）时，可以由后端决定启动什么调试会话，会话仍由宿主拥有（进程、控制台、停止按钮、会话结束）。方法名前缀是 `lithe/host/`：
 
 | 方法 | API | 权限 | 用途 |
@@ -347,6 +350,9 @@ A host never recognizes an adapter by its ID: what is specific to an adapter is 
 - `defaults.stepFilters`: the filters used when the user configured none (`classNameFilters`, `skipSynthetics`, `skipStaticInitializers`, `skipConstructors`, `hideFilteredStackFrames`).
 - A malformed name, or a field the contract does not define, is `plugin.manifest.invalid`; when neither is declared, the adapter runs with default behavior. For the full fields and limits, go by
   [Adapter features and defaults](../contract/v1/README.md#adapter-features-and-defaults) in the contract.
+
+The build-system run configuration types a plugin declares (`runConfigurationTypes`) can be debugged too, without a backend. With `debug.adapter` in the type, an adapter of the same plugin that supports `launch` starts the program;
+with `debug.configurationType`, the run starts as usual and the host connects to the debug port it opens. For the fields of both forms, see [Build system types](../contract/v1/README.md#build-system-types) in the contract.
 
 A plugin with a backend (`requires.backend`) can decide which debug session to start, while the host still owns the session (the process, the console, the Stop button, and the end of the session). The method prefix is `lithe/host/`:
 

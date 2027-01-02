@@ -13,6 +13,18 @@ use std::collections::BTreeSet;
 
 /// Maximum UTF-8 bytes in an inline document, HTTP body or clipboard transfer.
 pub const TEXT_BYTES: usize = 128 * 1024;
+/// Longest time one `network/download` may take, in milliseconds.
+pub const DOWNLOAD_TIMEOUT_MILLISECONDS: u64 = 60 * 60 * 1000;
+/// Time a `network/download` gets when it names none, in milliseconds.
+pub const DOWNLOAD_DEFAULT_TIMEOUT_MILLISECONDS: u64 = 10 * 60 * 1000;
+/// Largest file one `network/download` may write.
+pub const DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Largest file a `network/download` writes when it names no limit.
+pub const DOWNLOAD_DEFAULT_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum UTF-8 bytes of the relative path a `network/download` writes.
+const DOWNLOAD_PATH_BYTES: usize = 1024;
+/// Maximum JSON bytes of the themes one `themes/register` call carries.
+const THEMES_BYTES: usize = 1024 * 1024;
 /// Maximum response header bytes accepted by the desktop HTTP transport.
 pub const HTTP_HEADER_BYTES: usize = 16 * 1024;
 /// Maximum retained output lines per channel.
@@ -184,6 +196,16 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
             "timeoutMilliseconds",
             "maximumResponseBytes",
         ],
+        "network/download" => &[
+            "context",
+            "url",
+            "path",
+            "headers",
+            "timeoutMilliseconds",
+            "maximumBytes",
+            "sha256",
+        ],
+        "themes/register" => &["context", "themes"],
         _ => return Err(invalid()),
     };
     let p = object(params, fields)?;
@@ -377,6 +399,8 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
             _ => false,
         },
         "network/request" => network_valid(p),
+        "network/download" => download_valid(p),
+        "themes/register" => p.get("themes").is_some_and(themes_valid),
         _ => false,
     };
     if valid {
@@ -384,6 +408,14 @@ pub fn check_params(method: &str, params: &Value) -> Result<(), HostRequestRefus
     } else {
         Err(invalid())
     }
+}
+
+/// Themes registered at run time follow the rules of the ones a manifest
+/// contributes.
+fn themes_valid(themes: &Value) -> bool {
+    themes.to_string().len() <= THEMES_BYTES
+        && serde_json::from_value::<lithe_theme::Contributions>(json!({ "themes": themes }))
+            .is_ok_and(|contributions| contributions.validate().is_ok())
 }
 
 fn directory_types_valid(p: &Map<String, Value>) -> bool {
@@ -515,28 +547,18 @@ fn http_address(address: &str) -> bool {
         })
 }
 
-fn network_valid(p: &Map<String, Value>) -> bool {
-    let address = p
-        .get("url")
+/// An HTTP(S) address a backend may contact, without credentials or fragment.
+fn request_address_valid(p: &Map<String, Value>) -> bool {
+    p.get("url")
         .and_then(Value::as_str)
-        .filter(|s| http_address(s))
-        .and_then(|s| url::Url::parse(s).ok());
-    let url_valid = address.is_some_and(|url| {
-        matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.fragment().is_none()
-    });
-    let method = p.get("method").is_none_or(|v| {
-        v.as_str().is_some_and(|s| {
-            matches!(
-                s,
-                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
-            )
-        })
-    });
-    let headers = p.get("headers").is_none_or(|headers| {
+        .filter(|address| http_address(address))
+        .and_then(|address| url::Url::parse(address).ok())
+        .is_some_and(|url| url.fragment().is_none())
+}
+
+/// Bounded request headers, none of which the HTTP transport owns.
+fn request_headers_valid(p: &Map<String, Value>) -> bool {
+    p.get("headers").is_none_or(|headers| {
         headers.as_object().is_some_and(|headers| {
             headers.len() <= 64
                 && headers.iter().all(|(name, value)| {
@@ -563,16 +585,55 @@ fn network_valid(p: &Map<String, Value>) -> bool {
                         })
                 })
         })
+    })
+}
+
+fn network_valid(p: &Map<String, Value>) -> bool {
+    let method = p.get("method").is_none_or(|v| {
+        v.as_str().is_some_and(|s| {
+            matches!(
+                s,
+                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+            )
+        })
     });
-    url_valid
+    request_address_valid(p)
         && method
-        && headers
+        && request_headers_valid(p)
         && text(p, "body", TEXT_BYTES, false, false)
         && p.get("timeoutMilliseconds")
             .is_none_or(|v| v.as_u64().is_some_and(|n| (1..=30_000).contains(&n)))
         && p.get("maximumResponseBytes").is_none_or(|v| {
             v.as_u64()
                 .is_some_and(|n| (1..=TEXT_BYTES as u64).contains(&n))
+        })
+}
+
+/// A download writes one file below the plugin's own state directory, so its
+/// path holds on every platform and never leaves that directory.
+fn download_valid(p: &Map<String, Value>) -> bool {
+    let bounded = |key: &str, limit: u64| {
+        p.get(key)
+            .is_none_or(|value| value.as_u64().is_some_and(|n| (1..=limit).contains(&n)))
+    };
+    request_address_valid(p)
+        && request_headers_valid(p)
+        && p.get("path").and_then(Value::as_str).is_some_and(|path| {
+            path.len() <= DOWNLOAD_PATH_BYTES
+                && !lithe_platform::paths::invalid_portable_relative_path(path)
+                && path
+                    .split('/')
+                    .all(lithe_platform::names::is_portable_windows_component)
+        })
+        && bounded("timeoutMilliseconds", DOWNLOAD_TIMEOUT_MILLISECONDS)
+        && bounded("maximumBytes", DOWNLOAD_BYTES)
+        && p.get("sha256").is_none_or(|digest| {
+            digest.as_str().is_some_and(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            })
         })
 }
 
@@ -614,7 +675,9 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
             | "workspaceOutputWindow"
             | "workspaceOutputPage"
             | "workspaceOutputFilter"
-            | "workspaceBuildPage",
+            | "workspaceBuildPage"
+            | "workspaceQueryProject"
+            | "workspaceDocumentCheck",
         ) => workspace::project(payload),
         Some("prepare") => {
             object(&payload, &["operation", "method", "params", "manifest"])
@@ -728,6 +791,14 @@ pub fn command(payload: Value) -> Result<Value, CoreError> {
                 map.entry("timeoutMilliseconds").or_insert(json!(30_000));
                 map.entry("maximumResponseBytes")
                     .or_insert(json!(TEXT_BYTES));
+            }
+            if name == "network/download" {
+                let map = params.as_object_mut().ok_or_else(core_invalid)?;
+                map.entry("headers").or_insert(json!({}));
+                map.entry("timeoutMilliseconds")
+                    .or_insert(json!(DOWNLOAD_DEFAULT_TIMEOUT_MILLISECONDS));
+                map.entry("maximumBytes")
+                    .or_insert(json!(DOWNLOAD_DEFAULT_BYTES));
             }
             Ok(
                 json!({"params":params,"limits":{"textBytes":TEXT_BYTES,"httpHeaderBytes":HTTP_HEADER_BYTES,"outputLines":OUTPUT_LINES,"outputBytes":OUTPUT_BYTES,"resources":RESOURCE_LIMIT}}),
@@ -993,6 +1064,65 @@ mod tests {
             command(json!({"operation":"prepare","method":"network/request","params":base}))
                 .unwrap();
         assert_eq!(planned["params"]["maximumResponseBytes"], TEXT_BYTES);
+    }
+
+    #[test]
+    fn registered_themes_follow_the_manifest_rules() {
+        let context = json!({"contextID":"c","generation":1});
+        let theme = json!({"version":1,"id":"dusk","name":"Dusk","type":"dark","colors":{"ui.primary":"#AADDEE"}});
+        let check = |themes: Value| {
+            check_params(
+                "themes/register",
+                &json!({"context": context, "themes": themes}),
+            )
+            .is_ok()
+        };
+        assert!(check(json!([theme])));
+        for themes in [
+            json!([]),
+            json!(theme),
+            json!([theme, theme]),
+            json!([{"version":1,"id":"dusk","name":"Dusk","type":"sepia"}]),
+            json!([{"version":1,"id":"dusk","name":"Dusk","type":"dark","extends":"custom:mine"}]),
+            json!(vec![theme.clone(); 17]),
+        ] {
+            assert!(!check(themes.clone()), "{themes}");
+        }
+        assert!(check_params("themes/register", &json!({"themes": [theme]})).is_err());
+    }
+
+    #[test]
+    fn downloads_stay_below_the_state_directory_and_within_their_bounds() {
+        let base = json!({"context":{"contextID":"c","generation":1},"url":"https://example.test/tool.zip","path":"downloads/tool.zip"});
+        assert!(check_params("network/download", &base).is_ok());
+        for patch in [
+            json!({"url":"ftp://example.test/tool.zip"}),
+            json!({"path":""}),
+            json!({"path":"../tool.zip"}),
+            json!({"path":"/tmp/tool.zip"}),
+            json!({"path":"C:/tool.zip"}),
+            json!({"path":"downloads/nul"}),
+            json!({"headers":{"Host":"other.test"}}),
+            json!({"timeoutMilliseconds":DOWNLOAD_TIMEOUT_MILLISECONDS+1}),
+            json!({"maximumBytes":0}),
+            json!({"maximumBytes":DOWNLOAD_BYTES+1}),
+            json!({"sha256":"ABC"}),
+        ] {
+            let mut value = base.clone();
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            assert!(check_params("network/download", &value).is_err(), "{patch}");
+        }
+        let planned =
+            command(json!({"operation":"prepare","method":"network/download","params":base}))
+                .unwrap();
+        assert_eq!(planned["params"]["maximumBytes"], DOWNLOAD_DEFAULT_BYTES);
+        assert_eq!(
+            planned["params"]["timeoutMilliseconds"],
+            DOWNLOAD_DEFAULT_TIMEOUT_MILLISECONDS
+        );
     }
 
     #[test]

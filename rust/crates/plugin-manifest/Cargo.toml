@@ -14,6 +14,7 @@ lithe-debug = { path = "../debug" }
 lithe-platform = { path = "../platform" }
 lithe-plugin-agents = { path = "../plugin-agents" }
 lithe-plugin-backend = { path = "../plugin-backend" }
+lithe-plugin-editor = { path = "../plugin-editor" }
 lithe-plugin-extensions = { path = "../plugin-extensions" }
 lithe-plugin-functions = { path = "../plugin-functions" }
 lithe-plugin-grammar = { path = "../plugin-grammar" }

@@ -6,6 +6,16 @@ package lithe
 type ThemeContributions struct {
 	Themes []ThemeDefinition `json:"themes,omitempty"`
 	Colors []ThemeColor      `json:"colors,omitempty"`
+	// Snippets are offered by editor completion without a running backend.
+	Snippets []Snippet `json:"snippets,omitempty"`
+}
+
+// Snippet is text in LSP snippet syntax, offered for a prefix in some languages.
+type Snippet struct {
+	Prefix      string   `json:"prefix"`
+	Body        string   `json:"body"`
+	Description string   `json:"description,omitempty"`
+	Languages   []string `json:"languages"`
 }
 
 // ThemeDefinition belongs to its declaring plugin. A theme selector is

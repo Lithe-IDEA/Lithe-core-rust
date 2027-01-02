@@ -14,6 +14,20 @@
 
 ## 待合入
 
+- [#460](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/460) · [@Mucheen](https://github.com/Mucheen) · API-23、API-25（关联 [桌面 #3662](https://github.com/1lck/Lithe-IDEA/issues/3662)）。`diagnostics/read` 新增可选参数 `operationID`，允许在构建或运行超过 5 秒有界等待后按执行 ID 取回该次执行捕获的结构化编译错误（返回 `{operationID,state,exitCode,failureKind?,message?,errorCount,diagnostics,truncated}` 或 `OPERATION_EXPIRED`/`NOT_FOUND`）；`operations/list` 终态执行可选附带 `failureKind`、`errorCount`、`message` 摘要。省略 `operationID` 时原有工作区快照行为不变。沿用 `backend` 0、既有权限与错误码，无版本升版；四语 SDK 同步更新说明与类型/单元测试。
+
+- API-27、API-25：[`editor/registerProviders`](../contract/v1/README.md#editor-language-feature-providers) 新增 provider 类型 `lineDecorations`（沿用 `editor.providers` 权限）：后端函数为整行返回背景色、行号栏竖条或两者，颜色来自注册时的 `styleLegend`，见 [schema](../contract/v1/editor-line-decorations.schema.json)。跨来源合并由 Core 的 `mergeLineDecorations` 完成。宿主用 `providerTypes` 声明是否支持，不支持时返回 `unsupportedOption`。不升版。
+
+- API-38：新增宿主方法 [`network/download`](../contract/v1/README.md#workflow-host-methods)（沿用 `network.request` 权限）：把 GET 响应写到上下文 `stateDirectory` 下的文件，立即返回 `subscriptionID`，进度和结果经 `subscriptions/notify` 送达，`subscriptions/dispose` 取消。可设超时、大小上限和 SHA-256；失败不留半个文件。不升版，无新错误码。
+
+- API-29、API-30：[`buildSystems[].runConfigurationTypes[]`](../contract/v1/README.md#build-system-types) 新增可选字段 `debug`：由本插件的调试适配器启动程序，或由构建工具带 `${debugPort}` 启动后连接已注册的适配器。`build.runConfigurationPlan` 的请求和结果、`runConfig.configurationTypes` 的条目随之增加 `debug`；`run/ensureConfiguration` 的 `start: "debug"` 可用于这些类型。`runConfigurationTypes` 仍为 0，旧 Core 以 `plugin.manifest.invalid` 拒绝该字段。
+
+- API-27：清单 [`contributes.snippets`](../contract/v1/README.md#snippet-contributions) 声明代码片段，由宿主的补全提供，不需要后端。`ui` 仍为 0，不认识该字段的宿主拒绝安装。`plugins.installed.contributions` 的条目随之增加 `snippets`；`lsp.plainSnippet` 的结果增加 `stops`（Tab 依次停留的位置），并支持嵌套占位符、候选项和转义。
+
+- API-27：新增宿主方法 [`themes/register`](../contract/v1/README.md#runtime-themes) 和权限 `themes.register`：后端在运行时提供主题，规则与 `contributes.themes` 相同，订阅结束即撤回。
+
+- 四语 SDK 新增 `network.download`、`themes.register`、代码片段的清单类型和 `editor.registerProviders`（最后一项此前只能用通用请求调用）。
+
 - API-28（关联 [桌面 #3706](https://github.com/1lck/Lithe-IDEA/pull/3706)）。[`processView`](../contract/v1/README.md#process-views) 连接上新增宿主消息 `find`（可选 `replace`）：用户在[自定义编辑器](../contract/v1/README.md#custom-editors)里使用查找或替换的快捷键、菜单或命令时，宿主通知插件打开自己的查找栏。只发给 `ui.customEditors` 的 `processView`，没有应答。双方忽略不认识的 `type`，旧宿主不发送，旧插件不受影响。没有新增方法、权限、错误码或能力版本。
 
 - [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) · [@Mucheen](https://github.com/Mucheen) · API-22、API-23、API-25、API-29 · 为受信任的本地项目增加[诊断、代码导航、构建、运行和执行输出接口](../contract/v1/README.md#workspace-diagnostics-navigation-and-executions)。沿用后端协议 0，分别授权。
@@ -232,6 +246,7 @@
 | API-22、API-25 | `languageServer/setStatus` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-23 | `tools/resolve` | 0 | 2026-12-24 | [#405](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/405) |
 | API-23 | `operations/list` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-23 | `operations/list` | 0（终态执行可选附带 `failureKind`、`errorCount`、`message` 摘要） | 待合入 | [#460](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/460) |
 | API-23 | `operations/stop` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
 | API-23 | `run/start` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-23 | `run/start` | 0（`temporaryFiles` 增加 `{name, base64}` 字节文件） | 2026-11-13 | [#23](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/23) |
@@ -246,7 +261,9 @@
 | API-24 | `terminal/onExit` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-25 | `editor/registerProviders` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
 | API-25 | `editor/registerProviders` | 0（新增 `colorDecorations`） | 2026-11-23 | [#188](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/188) |
+| API-25、API-27 | `editor/registerProviders` | 0（新增 `lineDecorations`） | 待合入 | — |
 | API-25 | `diagnostics/read` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
+| API-25 | `diagnostics/read` | 0（新增可选 `operationID` 按执行 ID 读取结构化编译错误） | 待合入 | [#460](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/460) |
 | API-25 | `diagnostics/checkDocument` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
 | API-25 | `symbols/query` | 0 | 待合入 | [#456](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/456) |
 | API-25 | `languageServer/request` | 0 | 2026-11-11 | [#17](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/17) |
@@ -285,6 +302,8 @@
 | API-35 | `channels/didClose`（通知） | 0 | 2026-12-24 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) |
 | API-35 | `channels/didChangePeers`（通知） | 0 | 2026-12-24 | [#402](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/402) |
 | API-38 | `network/request` | 0 | 2026-11-23 | [#193](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/193) |
+| API-38 | `network/download` | 0 | 待合入 | — |
+| API-27 | `themes/register` | 0 | 待合入 | — |
 | API-40 | `workspace/getHostPaths` | 0 | 2026-11-21 | [#151](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/151) |
 | API-42 | `git/stagedChanges` | 0 | 2026-12-24 | [#408](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/408) |
 | API-42 | `git/repositories` | 0 | 2026-12-27 | [#440](https://github.com/Lithe-IDEA/Lithe-core-rust/pull/440) |

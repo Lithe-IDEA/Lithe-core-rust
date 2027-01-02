@@ -1586,3 +1586,235 @@ fn ensure_plugin_configuration_rejects_undeclared_types_unsupported_debug_and_ba
         );
     }
 }
+
+const DEBUG_MANIFEST: &str =
+    contract_file!("fixtures/run-configuration-types/run-type-debug.plugin.json");
+const DEBUG_PLUGIN: &str = "dev.lithe.fixture.run-type-debug";
+
+fn debug_manifest() -> Value {
+    serde_json::from_str(DEBUG_MANIFEST).unwrap()
+}
+
+/// Saves a configuration of `kind` of the debug fixture and returns its ID.
+fn save_debuggable(root: &std::path::Path, kind: &str, values: Value) -> Value {
+    fs::create_dir_all(root).unwrap();
+    let saved = call(
+        "runConfig.saveConfiguration",
+        json!({
+            "root": root, "provider": "build.run-type",
+            "runType": { "pluginID": DEBUG_PLUGIN, "buildSystemID": "sample", "type": kind },
+            "runTypePlugins": { "plugins": [{ "manifest": debug_manifest() }] },
+            "values": values,
+        }),
+    );
+    assert_eq!(saved["data"]["status"], "saved", "{saved}");
+    apply_run_changes(root, &saved["data"]);
+    saved["data"]["id"].clone()
+}
+
+fn debug_plan(root: &std::path::Path, id: &Value, debug: Value) -> Value {
+    let planned = call(
+        "build.runConfigurationPlan",
+        json!({
+            "manifest": debug_manifest(),
+            "buildSystemID": "sample",
+            "workspaceRoot": root,
+            "request": super::support::trusted(json!({
+                "configurationId": id, "debug": debug,
+                "instances": [{ "root": ".", "options": { "tags": "fast" } }],
+            })),
+        }),
+    );
+    assert_eq!(planned["ok"], true, "{planned}");
+    planned["data"].clone()
+}
+
+#[test]
+fn a_debuggable_type_says_how_the_host_debugs_it() {
+    let listed = call(
+        "runConfig.configurationTypes",
+        json!({ "runTypePlugins": { "plugins": [{ "manifest": debug_manifest() }, { "manifest": manifest() }] } }),
+    );
+    let debug = |id: &str| {
+        listed["data"]["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["runType"]["type"] == id)
+            .map(|item| item["debug"].clone())
+            .unwrap()
+    };
+    assert_eq!(
+        debug("program"),
+        json!({ "adapter": format!("{DEBUG_PLUGIN}/sample") })
+    );
+    assert_eq!(
+        debug("service"),
+        json!({ "configurationType": "sample-remote" })
+    );
+    assert_eq!(debug("build"), Value::Null);
+}
+
+#[test]
+fn debug_fills_the_adapters_launch_arguments_from_the_saved_values() {
+    let root = temporary_root("run-type-debug-launch");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(root.join("apps")).unwrap();
+    let id = save_debuggable(
+        &root,
+        "program",
+        json!({
+            "name": "Server", "workingDirectory": "apps", "programArguments": "--port 8080",
+            "environment": [{ "name": "MODE", "value": "dev" }],
+            "field:kind": "package", "field:package": "./server",
+            "field:toolArguments": "-race", "field:stop": true,
+        }),
+    );
+    let planned = debug_plan(&root, &id, json!({}));
+    assert_eq!(planned["status"], "ok", "{planned}");
+    let debug = &planned["plan"]["debug"];
+    assert_eq!(debug["adapter"], format!("{DEBUG_PLUGIN}/sample"));
+    let directory = debug["configuration"]["cwd"].as_str().unwrap();
+    assert!(std::path::Path::new(directory).is_absolute());
+    assert!(directory.ends_with("apps"), "{directory}");
+    assert_eq!(
+        debug["configuration"],
+        json!({
+            "program": "./server",
+            "buildFlags": ["-tags", "fast", "-race"],
+            "args": ["--port", "8080"],
+            "stopOnEntry": true,
+            "buildDirectory": directory,
+            "cwd": directory,
+            "env": { "SAMPLE_COLOR": "never", "SAMPLE_HOME": directory, "MODE": "dev" },
+        })
+    );
+    // Running it is unchanged, and an adapter launch takes no port.
+    let run = debug_plan(&root, &id, Value::Null);
+    assert_eq!(run["plan"].get("debug"), None, "{run}");
+    assert_eq!(
+        debug_plan(&root, &id, json!({ "port": 5005 }))["status"],
+        "rejected"
+    );
+}
+
+#[test]
+fn debug_over_a_connection_runs_its_own_command_line() {
+    let root = temporary_root("run-type-debug-connection");
+    let _cleanup = Cleanup(root.clone());
+    let id = save_debuggable(
+        &root,
+        "service",
+        json!({ "name": "Web", "programArguments": "--open", "field:script": "web" }),
+    );
+    let planned = debug_plan(&root, &id, json!({ "port": 5005 }));
+    assert_eq!(
+        planned["plan"]["arguments"],
+        json!(["start", "--inspect=127.0.0.1:5005", "web", "--open"]),
+        "{planned}"
+    );
+    assert_eq!(
+        planned["plan"]["debug"],
+        json!({ "configurationType": "sample-remote" })
+    );
+    assert_eq!(
+        debug_plan(&root, &id, Value::Null)["plan"]["arguments"],
+        json!(["start", "web", "--open"])
+    );
+    for refused in [json!({}), json!({ "port": 0 })] {
+        assert_eq!(debug_plan(&root, &id, refused)["status"], "rejected");
+    }
+}
+
+#[test]
+fn a_plugin_starts_debug_on_a_build_tool_type() {
+    let root = temporary_root("run-type-debug-ensure");
+    let _cleanup = Cleanup(root.clone());
+    fs::create_dir_all(&root).unwrap();
+    for (kind, values) in [
+        (
+            "program",
+            json!({ "kind": "package", "package": "./server" }),
+        ),
+        ("service", json!({ "script": "web" })),
+    ] {
+        let ensured = call(
+            "runConfig.ensurePluginConfiguration",
+            json!({
+                "root": root, "pluginID": DEBUG_PLUGIN, "buildSystemID": "sample",
+                "type": kind, "values": values, "start": "debug",
+                "runTypePlugins": { "plugins": [{ "manifest": debug_manifest() }] },
+            }),
+        );
+        assert_eq!(ensured["ok"], true, "{ensured}");
+        assert_ne!(ensured["data"]["status"], "rejected", "{ensured}");
+    }
+}
+
+#[test]
+fn debug_declarations_name_their_own_adapter_and_known_values() {
+    let validate = |manifest: Value| {
+        lithe_plugin_manifest::validate_command(json!({ "manifest": manifest })).unwrap()
+    };
+    assert_eq!(
+        validate(debug_manifest())["status"],
+        "ok",
+        "{}",
+        validate(debug_manifest())
+    );
+    let types = "/buildSystems/0/runConfigurationTypes";
+    for (name, pointer, value) in [
+        ("foreign adapter", "/0/debug/adapter", json!("other")),
+        (
+            "both forms",
+            "/0/debug/configurationType",
+            json!("sample-remote"),
+        ),
+        ("host key", "/0/debug/configuration/noDebug", json!(true)),
+        (
+            "unknown field",
+            "/0/debug/configuration/program",
+            json!("${field:missing}"),
+        ),
+        (
+            "arguments outside a list",
+            "/0/debug/configuration/program",
+            json!("${userArguments}"),
+        ),
+        (
+            "an argument list inside text",
+            "/0/debug/configuration/buildFlags",
+            json!(["x${field:toolArguments}"]),
+        ),
+        (
+            "the port of another form",
+            "/0/debug/configuration/program",
+            json!("${debugPort}"),
+        ),
+        (
+            "dropped program arguments",
+            "/0/debug/configuration/args",
+            json!([]),
+        ),
+        (
+            "no port",
+            "/1/debug/arguments",
+            json!(["start", "${field:script}", "${userArguments}"]),
+        ),
+        (
+            "the port in the run command",
+            "/1/arguments",
+            json!([
+                "start",
+                "${debugPort}",
+                "${field:script}",
+                "${userArguments}"
+            ]),
+        ),
+    ] {
+        let mut manifest = debug_manifest();
+        set(&mut manifest, &format!("{types}{pointer}"), value);
+        let outcome = validate(manifest);
+        assert_eq!(outcome["status"], "rejected", "{name}: {outcome}");
+    }
+}

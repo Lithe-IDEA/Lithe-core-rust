@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 0,
+  "id": "dev.lithe.fixture.run-type-debug",
+  "displayName": "Run Type Debug Fixture",
+  "version": "0.1.0",
+  "pluginAPIVersion": 0,
+  "requires": { "buildSystems": 0, "debugAdapters": 0, "runConfigurationTypes": 0 },
+  "vendor": {
+    "id": "org.example",
+    "displayName": "Example",
+    "signatureRequirement": "publisherPackage"
+  },
+  "permissions": ["debug.launch", "process.build"],
+  "activationEvents": ["onBuildSystem:sample", "onDebug:sample"],
+  "languages": [],
+  "debugAdapters": [
+    {
+      "id": "sample",
+      "displayName": "Sample Debugger",
+      "requests": ["launch"],
+      "configurations": { "launch": { "arguments": { "mode": "debug", "env": { "SAMPLE_COLOR": "never" } } } },
+      "launch": {
+        "process": { "launch": { "kind": "systemCommand", "commands": ["sample-dap"] } },
+        "transport": "stdio"
+      }
+    }
+  ],
+  "buildSystems": [
+    {
+      "id": "sample",
+      "displayName": "Sample",
+      "detection": { "markers": ["sample.toml"] },
+      "invocation": { "executables": [{ "kind": "command", "command": "sample" }] },
+      "options": [
+        { "id": "tags", "displayName": "Build Tags", "kind": "text", "arguments": ["-tags", "${value}"] }
+      ],
+      "runConfigurationTypes": [
+        {
+          "id": "program",
+          "displayName": "Sample Program",
+          "fields": [
+            {
+              "id": "kind", "title": "Run kind", "kind": "choice", "default": "package",
+              "choices": [{ "value": "package", "title": "Package" }, { "value": "file", "title": "File" }]
+            },
+            { "id": "package", "title": "Package", "kind": "text", "required": true, "visibleWhen": { "field": "kind", "equals": "package" } },
+            { "id": "file", "title": "File", "kind": "file", "required": true, "visibleWhen": { "field": "kind", "equals": "file" } },
+            { "id": "toolArguments", "title": "Tool arguments", "kind": "arguments" },
+            { "id": "stop", "title": "Stop on entry", "kind": "checkbox", "arguments": ["--stop"] },
+            { "id": "output", "title": "Output", "kind": "text", "arguments": ["-o", "${value}"] }
+          ],
+          "arguments": ["run", "${optionArguments}", "${field:toolArguments}", "${field:stop}", "${field:output}", "${field:package}", "${field:file}", "${userArguments}"],
+          "debug": {
+            "adapter": "sample",
+            "configuration": {
+              "program": "${field:package}${field:file}",
+              "buildFlags": ["${optionArguments}", "${field:toolArguments}"],
+              "args": ["${userArguments}"],
+              "stopOnEntry": "${field:stop}",
+              "output": "${field:output}",
+              "buildDirectory": "${workingDirectory}",
+              "env": { "SAMPLE_HOME": "${workingDirectory}" }
+            }
+          }
+        },
+        {
+          "id": "service",
+          "displayName": "Sample Service",
+          "fields": [{ "id": "script", "title": "Script", "kind": "text", "required": true }],
+          "arguments": ["start", "${field:script}", "${userArguments}"],
+          "debug": {
+            "configurationType": "sample-remote",
+            "arguments": ["start", "--inspect=127.0.0.1:${debugPort}", "${field:script}", "${userArguments}"]
+          }
+        }
+      ]
+    }
+  ]
+}

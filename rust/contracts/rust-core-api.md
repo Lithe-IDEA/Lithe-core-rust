@@ -3566,9 +3566,13 @@ Insertions at the same position keep the caller's order, and an insertion at
 the boundary of a replaced range is adjacent regardless of where it appears in
 the batch.
 
-`lsp.plainSnippet` accepts `{ "value": string }` and returns `{ "text": string }`
-after removing LSP tab stops and replacing simple placeholder defaults such as
-`${1:name}` with `name`.
+`lsp.plainSnippet` accepts `{ "value": string }` and returns
+`{ "text": string, "stops": [{ "start", "end" }] }`. `text` is the LSP snippet
+without its syntax: placeholders keep their default text, `${1|one,two|}` its
+first choice, and a repeated number the text of its first occurrence. Variables
+stay as written. `stops` are the UTF-8 byte ranges in `text` that Tab visits in
+order: each number once, then `$0`, or the end of the text when the snippet has
+numbers but no `$0`. A snippet without tab stops has none.
 
 
 `editor.planTextEdits` accepts `{ text, edits, positions? }`. Each edit is
@@ -5299,13 +5303,15 @@ becomes `bash -e`), else `bash`, both looked up on `PATH`. PowerShell uses
 batch uses `cmd /d`. A chosen interpreter drops the automatic arguments.
 
 `runConfig.configurationTypes` accepts `{runTypePlugins?}` and returns
-`{types: [{provider, availability?}], localizations?}`, every kind a user can
+`{types: [{provider, availability?, debug?}], localizations?}`, every kind a user can
 create, in display order: the built-in process runs, then the types installed
 plugins declare (see [Plugin-declared types](#plugin-declared-types)). Every
 platform creates and edits every built-in kind; a kind this platform cannot run
 carries the `availability` its configurations resolve with
 (`unsupportedPlatform` for batch outside Windows), so hosts can say so before
-the user saves one.
+the user saves one. A declared build system type that can be debugged has
+`debug`: `{adapter: "<pluginID>/<adapterID>"}` when that adapter launches the
+program, or the `{configurationType}` the host attaches with.
 
 `runConfig.editorForm` accepts `{root, provider?, runType?, configurationId?,
 values?, runTypePlugins?}` and describes the editor of a new configuration of
@@ -6849,9 +6855,9 @@ actions section.
 (the provider types the host routes) and returns `{registration}` with
 lowercased literal selectors and Core's per-type `budgetMs`; a type outside
 `types` is `not_supported` with details `providers.<type>`. It also accepts
-`{kind:"result",type,value,legend?,colorLegend?}` (one provider function's
-result; semantic tokens need the registered token legend and color decorations
-need the registered color legend) and returns `{result}` normalized to
+`{kind:"result",type,value,legend?,colorLegend?,styleLegend?}` (one provider
+function's result; semantic tokens, color decorations and line decorations need
+their registered legend) and returns `{result}` normalized to
 `{locations}`, `{contents,range?}`, `{isIncomplete,items}`, `{lenses}`,
 `{ranges}`, `{data}`, `{decorations}` or `{links}`. Hosts own calls, budgets,
 stale-version drops and the merge after language-server answers; see the
@@ -6866,7 +6872,17 @@ in Core: `{kind:"mergeColorDecorations",value:{sources:[{sourceId,colorLegend,va
 validates each source's light/dark color legend and non-overlapping, single-line
 UTF-16 ranges, sorts sources by `sourceId`, and clips later ranges where an
 earlier source already covers a position. The ordered result is
-`{decorations:[{sourceId,colorId,light,dark,range}]}`.
+`{decorations:[{sourceId,colorId,light,dark,range}]}`. Line decorations merge
+with `{kind:"mergeLineDecorations",value:{sources:[{sourceId,styleLegend,value}]}}`
+into `{backgrounds:[{startLine,endLine,light,dark}],gutters:[...]}`: inclusive
+lines in ascending order, where the earliest `sourceId` wins each line of a
+channel and adjacent lines of one color are joined.
+`{kind:"snippetCompletions",value:{languageID,line,character,linePrefix,sources}}`
+offers declared snippets: each source is one plugin's `contributes.snippets`,
+`linePrefix` the text of the line before the caret at UTF-16 `character`. The
+result is a normalized completion `{isIncomplete,items}` whose `textEdit`
+replaces what is typed of the prefix; see
+[Snippet contributions](../../shared/plugins/contract/v1/README.md#snippet-contributions).
 
 `toolchains.instantiateLaunch` accepts `{ registry, tool, executable, home?,
 entry?, runtimeArguments, arguments }` and returns `{ status: "ok", launch:
@@ -7091,7 +7107,7 @@ user to trust the workspace before an action the user started.
 | `build.decodeConfigurationEdit` | `{ snapshot, edits, result }` | `edit: { sourceID, revision, changed }`; validates bounded receipt and exact draft/source identity; native adapter verifies staged hash and publishes atomically |
 | `build.modelPlan`, `build.dependencyPlan` | plan fields plus `project?` (dependencies), `outputFile?`, and for provider sources `refresh?` (boolean) and `tool?: { executable }` (absolute path) | `plan`: `{ buildSystemID, root, arguments, environment, workingDirectory, execution, optionFingerprint, output, decoder, executesProjectCode, mayUseNetwork }`; for a `provider` source `{ buildSystemID, root, provider: { method, params }, decoder, executesProjectCode, mayUseNetwork, optionFingerprint }`, where `method` is `lithe/build/model` or `lithe/build/dependencies` and `params` is `{ buildSystemID, root, options, optionArguments, environment, project?, refresh?, tool? }`; `refresh` appears only when `true` and `tool` only when the host sent it |
 | `build.taskPlan` | plan fields plus `task`, `project?`, `target?`, `modelTask?`, `userArguments?` | command `plan` with `arguments`, `environment`, `workingDirectory`, `execution`, and `optionFingerprint`; a provider task instead returns `provider: {method: "lithe/build/execute", params}` with effective options, selected task/entities, user arguments and effect metadata |
-| `build.runConfigurationPlan` | `manifest`, `buildSystemID`, required `workspaceRoot`, and `request: {configurationId, localDocument?, instances: [{root, options?, modelInputs?}], pluginDirectory?, workspaceStateDirectory?, projectCodeAllowed?}` | `plan` as `build.taskPlan` returns it plus `runType: {pluginID, buildSystemID, type}`: the global arguments, then the type's `arguments` with the saved field values, the instance's options and the configuration's program arguments, at the configuration's working directory, with its environment over the options'. The deepest enclosing instance is selected by the working directory, then by the resolved target of the sole active file field if it is a file inside the workspace, the working directory resolves lexically to the workspace root, and no instance contains that directory. A sole instance works without a path match. The working directory is preserved. `plugin.build.invalidSelection` when no instance can be selected or the configuration belongs to another plugin or build system, `plugin.build.unavailable` when the type is no longer declared, `plugin.build.invalidRunConfiguration` with `field: values.<fieldID>` when a saved value no longer fits. A configuration that is missing, disabled, unavailable or of another provider fails the call |
+| `build.runConfigurationPlan` | `manifest`, `buildSystemID`, required `workspaceRoot`, and `request: {configurationId, localDocument?, instances: [{root, options?, modelInputs?}], pluginDirectory?, workspaceStateDirectory?, projectCodeAllowed?, debug?: {port?}}` | `plan` as `build.taskPlan` returns it plus `runType: {pluginID, buildSystemID, type}`: the global arguments, then the type's `arguments` with the saved field values, the instance's options and the configuration's program arguments, at the configuration's working directory, with its environment over the options'. With `debug`, the plan follows the type's own `debug` and carries `debug: {adapter, configuration}`, the qualified adapter and its DAP launch arguments, for which the host starts no command, or `debug: {configurationType}`, whose command listens on the given `port`; `port` is given exactly for the second form, and a type without `debug` is `plugin.build.unavailable`. The deepest enclosing instance is selected by the working directory, then by the resolved target of the sole active file field if it is a file inside the workspace, the working directory resolves lexically to the workspace root, and no instance contains that directory. A sole instance works without a path match. The working directory is preserved. `plugin.build.invalidSelection` when no instance can be selected or the configuration belongs to another plugin or build system, `plugin.build.unavailable` when the type is no longer declared, `plugin.build.invalidRunConfiguration` with `field: values.<fieldID>` when a saved value no longer fits. A configuration that is missing, disabled, unavailable or of another provider fails the call |
 | `build.beforeLaunchTaskPlan` | `manifest`, `buildSystemID`, required `workspaceRoot`, and `request: {task, workingDirectory, instances: [{root, options?, modelInputs?}], pluginDirectory?, workspaceStateDirectory?, projectCodeAllowed?}`, with `task` and `workingDirectory` as `runConfig.beforeLaunch` returned the step | `plan` as `build.taskPlan` returns it plus `beforeLaunchTask: {pluginID, buildSystemID, type}`: the global arguments, then the task's `arguments` with the saved field values and the instance's options, at the step's working directory with the options' environment, as a `task` execution. The instance is the deepest enclosing the working directory, or the only one. `plugin.build.invalidSelection` when several exist and none holds the working directory or the task belongs to another plugin or build system, `plugin.build.unavailable` when the task is no longer declared, `plugin.build.invalidBeforeLaunchTask` with `field: values.<fieldID>` when a saved value no longer fits. A working directory outside the workspace fails the call |
 | `build.testPlan` | plan fields plus `project?`, `target?`, `suite?`, `case?`, `userArguments?`, `projects?` (the model's project directories) | command plan or `provider: {method: "lithe/build/test", params}`, plus `results`: `null`, `{ decoder, reports }` with workspace-relative globs (for the selected project, or for the root and every listed project when none is selected), or command-only `{ decoder: "hostIntegration" }`. Command filters that templates cannot place, such as a case without its suite when the tool only addresses `Suite#case`, are `plugin.build.invalidSelection`; Provider filters remain separate typed values and must be declared supported |
 | `build.testDiscoveryPlan` | Common plan fields, plus a fresh absolute `outputFile` for `test.discoveryCommand`, or optional `refresh` and `tool` for `test.discovery: true`. No project selection. | Command plan with argv, environment, instance working directory, `output: "outputFile"`, `decoder: "litheTestDiscovery"` and effect metadata, or `plan.provider` for `lithe/build/discoverTests` with the effective options. |
@@ -10818,7 +10834,12 @@ directories explicitly observed as missing.
 
 See the [theme contract](themes.md) for `theme.planRead`, `theme.resolve`,
 `theme.planEdit`, `theme.schema` and the optional data-only `contributes`
-projection in each enabled plugin's `plugins.installed.contributions` entry.
+projection in each enabled plugin's `plugins.installed.contributions` entry. An
+entry of a plugin that declares snippets also has `snippets`, its
+`contributes.snippets` list; `contributes` holds only themes and colors.
+`theme.resolve` takes several `plugins` entries of one plugin, where a later
+theme replaces an earlier one with its ID, so a host passes the themes a
+running plugin registered after the declared ones.
 
 ## CLI launch and standalone documents
 
@@ -10946,6 +10967,24 @@ private native projections of already authorized workspace requests.
   final response includes at most 20 rows by default (1–100) within 32 KiB of
   encoded JSON. A single oversized row produces an empty truncated page with an
   advancing offset. The host never forwards intermediate progress to a backend.
+- `workspaceQueryProject` takes `{kind,path?,severity?,limit?,available?,building?,
+  languageServer?,truncated?,reserveBytes?,items}` (up to 1000 candidate items,
+  0-based lines and UTF-16 columns). `kind` is `diagnostics`,
+  `operationDiagnostics`, `definition`, `references`, `document` or `workspace`.
+  Core validates relative workspace paths, converts coordinates to 1-based,
+  deduplicates locations and symbols in provider order, filters diagnostics by
+  `path` and `severity`, and enforces `limit` (1–100, default 20) and the 32 KiB
+  encoded JSON budget (`reserveBytes` reserves up to 16 KiB of operation status
+  header bytes for `operationDiagnostics`). Malformed or out-of-root items are
+  dropped and mark `truncated`.
+- `workspaceDocumentCheck` takes `{path,limit?,available?,pending?,building?,
+  diskMatches?,documentVersion?,diagnosticVersion?,truncated?,items}` and returns
+  `{scope:"document",state,verified,documentVersion?,diagnostics,truncated}`.
+  Core projects error diagnostics for `path` under the 32 KiB JSON budget and
+  returns `clean` or `errors` (`verified:true` with `documentVersion`) only when
+  `!pending && !building && available && diskMatches && documentVersion > 0 &&
+  documentVersion == diagnosticVersion`; truncated or invalid-item-dropped empty
+  evidence falls back to `unavailable` and never reports `clean`.
 
 `operation:"prepare"` takes `{method,params,manifest?}` and returns strictly checked params
 and `{textBytes,httpHeaderBytes,outputLines,outputBytes,resources}` limits. Network and

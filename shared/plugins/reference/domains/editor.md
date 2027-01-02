@@ -8,6 +8,8 @@
 
 仅提供配色的插件在打包时写入 [`contributes.themes` 和 `contributes.colors`](../../contract/v1/README.md#theme-contributions)，声明 `requires.ui: 0` 和 `ui.contribute`。可从[合成示例](../../contract/v1/fixtures/manifest/themes.plugin.json)开始。无需后端或激活事件。以下方法适用于带后端的插件。
 
+代码片段同样只写清单：[`contributes.snippets`](../../contract/v1/README.md#snippet-contributions) 给出前缀、正文和语言，由编辑器的补全提供，见[示例](../../contract/v1/fixtures/manifest/snippets.plugin.json)。后端在运行时生成的主题用 [`themes/register`](../../contract/v1/README.md#runtime-themes) 提供，权限是 `themes.register`。
+
 插件后端通过插件函数协议读取打开的文档和选区、做版本化编辑、打开和定位文件、打开 HTML 预览或外部浏览器，并在编辑器里注册自己的动作和语言功能 Provider（定义、悬浮、补全等），还能把没有对应文件的文档（例如反编译出的库类源码）按 URI scheme 交给宿主打开。这些都是宿主方法，由 Rust Core 按权限校验、宿主执行；插件不直接操作编辑器。
 
 | 项目 | 内容 |
@@ -32,7 +34,7 @@
 | `preview/openHTML` | `preview.open` | API-16 | `editorAndPreview` 或 `previewOnly` |
 | `browser/openExternal` | `browser.open` | API-16 | HTTP(S) 地址或已保存的 HTML |
 | `editor/registerActions` | `editor.actions` + `documents.read` | API-27 | 先用 `getCapabilities` 发现，再按工作区上下文注册；动作绑定普通函数和文件范围，不依赖 LSP、构建或运行。动作可以带多个图标、最多 4 个 `alternatives` 和点击结果 `reveal`，可用图标由宿主在 `services.editor.options.actionIcons` 中声明 |
-| `editor/registerProviders` | `editor.providers` + `documents.read` | API-25 | 先用 `getCapabilities` 发现方法和 `services.editor.options.providerTypes`，再按工作区上下文注册；把 `definition`、`hover`、`completion`、`codeLens`、`foldingRange`、`semanticTokens`、`colorDecorations`、`documentLink` 这 8 种类型绑定到普通函数；颜色范围通过单独的 `colorLegend` 定义明暗色并可与语义标记叠加；不在 `providerTypes` 中的类型返回 `unsupportedOption`；语言服务器的语言功能结果优先，插件结果只补充；预算由宿主决定 |
+| `editor/registerProviders` | `editor.providers` + `documents.read` | API-25 | 先用 `getCapabilities` 发现方法和 `services.editor.options.providerTypes`，再按工作区上下文注册；把 `definition`、`hover`、`completion`、`codeLens`、`foldingRange`、`semanticTokens`、`colorDecorations`、`lineDecorations`、`documentLink` 这 9 种类型绑定到普通函数；颜色范围通过单独的 `colorLegend` 定义明暗色并可与语义标记叠加；`lineDecorations` 用 `styleLegend` 定义整行背景和行号栏竖条，数据变了就注销并重新注册；不在 `providerTypes` 中的类型返回 `unsupportedOption`；语言服务器的语言功能结果优先，插件结果只补充；预算由宿主决定 |
 | `documents/watch` | `documents.read` | API-04 | 订阅一个已打开文档的变化；给出最新摘要，正文用 `documents/getSnapshot` 读取，关闭时发 `{closed:true}` |
 | `editor/openView` | `editor.open` | API-28 | 在本插件的编辑器标签里打开自己声明的工具窗口视图，返回 `{opened:true}`；`processView` 可以用可选的 `key` 同时开几个标签，同一个 `key` 选中原来的标签；`viewID` 必须是本插件清单 `ui.toolWindows` 的条目，否则在宿主看到请求前就以 `plugin.host.invalidParams` 拒绝；不需要新的清单字段，见[契约](../../contract/v1/README.md#editor-views-of-a-plugin-window) |
 
@@ -89,7 +91,7 @@
 | --- | --- |
 | [Public document, file and window methods](../../contract/v1/README.md#public-document-file-and-window-methods) | 文档、编辑、打开、预览、浏览器方法的参数、限制和失败码 |
 | [Independent editor actions](../../contract/v1/README.md#independent-editor-actions) | `editor/registerActions` 的注册、范围、调用和撤回，以及图标、`alternatives` 和点击结果 |
-| [Editor language-feature providers](../../contract/v1/README.md#editor-language-feature-providers) | `editor/registerProviders` 的注册、选择器、结果形状、预算和合并规则，包括 [color decorations schema](../../contract/v1/editor-color-decorations.schema.json) |
+| [Editor language-feature providers](../../contract/v1/README.md#editor-language-feature-providers) | `editor/registerProviders` 的注册、选择器、结果形状、预算和合并规则，包括 [color decorations schema](../../contract/v1/editor-color-decorations.schema.json) 和 [line decorations schema](../../contract/v1/editor-line-decorations.schema.json) |
 | [Content providers](../../contract/v1/README.md#content-providers) | `documents/registerContentProvider` 的 scheme 规则、调用、只读文档和撤回 |
 | [Editor views of a plugin window](../../contract/v1/README.md#editor-views-of-a-plugin-window) | `editor/openView` 的视图声明校验、标题和标签行为 |
 | [Workspace contexts and capability discovery](../../contract/v1/README.md#workspace-contexts-and-capability-discovery) | `contextID`/`generation` 与 `getCapabilities` |
@@ -119,6 +121,8 @@
 
 For a palette-only package declare [`contributes.themes` and `contributes.colors`](../../contract/v1/README.md#theme-contributions), `requires.ui: 0` and `ui.contribute`. Start with the [manifest fixture](../../contract/v1/fixtures/manifest/themes.plugin.json). No backend or activation event is needed. The following methods apply to plugins with a backend.
 
+Snippets need only the manifest too: [`contributes.snippets`](../../contract/v1/README.md#snippet-contributions) gives a prefix, a body and languages, and editor completion offers them; see the [example](../../contract/v1/fixtures/manifest/snippets.plugin.json). Themes a backend makes at run time are offered with [`themes/register`](../../contract/v1/README.md#runtime-themes) and the permission `themes.register`.
+
 Through the plugin-function protocol, a plugin backend reads open documents and selections, applies versioned edits, opens and reveals files, opens an HTML preview or an external browser, and registers its own editor actions and language-feature providers (definition, hover, completion, and so on). It can also serve documents that have no file (such as the decompiled source of a library class) to the host as a URI scheme. These are host methods: Rust Core checks permissions and the host executes them. The plugin never drives the editor directly.
 
 | Item | Value |
@@ -143,7 +147,7 @@ Through the plugin-function protocol, a plugin backend reads open documents and 
 | `preview/openHTML` | `preview.open` | API-16 | `editorAndPreview` or `previewOnly` |
 | `browser/openExternal` | `browser.open` | API-16 | An HTTP(S) URL or saved HTML |
 | `editor/registerActions` | `editor.actions` + `documents.read` | API-27 | Discover it with `getCapabilities`, then register per workspace context; actions bind ordinary functions and file scopes, independent of LSP, build, or run. An action can carry multiple icons, up to 4 `alternatives`, and a click result `reveal`; the host declares the usable icons in `services.editor.options.actionIcons` |
-| `editor/registerProviders` | `editor.providers` + `documents.read` | API-25 | Discover the method and `services.editor.options.providerTypes` with `getCapabilities`, then register per workspace context; binds the 8 types `definition`, `hover`, `completion`, `codeLens`, `foldingRange`, `semanticTokens`, `colorDecorations`, and `documentLink` to ordinary functions; color ranges use a separate `colorLegend` for light and dark appearances and can layer over semantic tokens; a type outside `providerTypes` returns `unsupportedOption`; language-server language-feature results come first and plugin results only add to them; the host sets the budgets |
+| `editor/registerProviders` | `editor.providers` + `documents.read` | API-25 | Discover the method and `services.editor.options.providerTypes` with `getCapabilities`, then register per workspace context; binds the 9 types `definition`, `hover`, `completion`, `codeLens`, `foldingRange`, `semanticTokens`, `colorDecorations`, `lineDecorations`, and `documentLink` to ordinary functions; `lineDecorations` takes a `styleLegend` of line backgrounds and gutter bars (register again when its data changes); color ranges use a separate `colorLegend` for light and dark appearances and can layer over semantic tokens; a type outside `providerTypes` returns `unsupportedOption`; language-server language-feature results come first and plugin results only add to them; the host sets the budgets |
 | `documents/watch` | `documents.read` | API-04 | Follows one open document: events carry the newest summary, `documents/getSnapshot` reads the text, and `{closed:true}` comes when it closes |
 | `editor/openView` | `editor.open` | API-28 | Opens one of the plugin's own declared tool window views in an editor tab, answering `{opened:true}`; with the optional `key` a `processView` has several tabs, and a key that has one selects it; `viewID` must be a `ui.toolWindows` entry of the plugin's manifest, otherwise Core refuses it with `plugin.host.invalidParams` before the host sees the request; it needs no new manifest field, see the [contract](../../contract/v1/README.md#editor-views-of-a-plugin-window) |
 
@@ -200,7 +204,7 @@ A language server may hand out documents that have no file (such as the decompil
 | --- | --- |
 | [Public document, file and window methods](../../contract/v1/README.md#public-document-file-and-window-methods) | Parameters, limits, and failure codes for document, edit, open, preview, and browser methods |
 | [Independent editor actions](../../contract/v1/README.md#independent-editor-actions) | Registering, scoping, invoking, and withdrawing `editor/registerActions`, plus icons, `alternatives`, and click results |
-| [Editor language-feature providers](../../contract/v1/README.md#editor-language-feature-providers) | Registering `editor/registerProviders`, selectors, result shapes, budgets, and merge rules, including the [color decorations schema](../../contract/v1/editor-color-decorations.schema.json) |
+| [Editor language-feature providers](../../contract/v1/README.md#editor-language-feature-providers) | Registering `editor/registerProviders`, selectors, result shapes, budgets, and merge rules, including the [color decorations schema](../../contract/v1/editor-color-decorations.schema.json) and the [line decorations schema](../../contract/v1/editor-line-decorations.schema.json) |
 | [Content providers](../../contract/v1/README.md#content-providers) | Scheme rules, invoking, read-only documents, and withdrawing for `documents/registerContentProvider` |
 | [Editor views of a plugin window](../../contract/v1/README.md#editor-views-of-a-plugin-window) | How `editor/openView` checks the declared view, and the tab title |
 | [Workspace contexts and capability discovery](../../contract/v1/README.md#workspace-contexts-and-capability-discovery) | `contextID`/`generation` and `getCapabilities` |
