@@ -1,14 +1,18 @@
 //! Incremental workspace search indexing with exact final-content matching.
 
+use crate::file_scan::{background_workers, scan_batch, MAX_SCAN_BATCH};
 use crate::files::{
     is_inside_nested_linked_worktree, relative_path, visible_children, VisibilityRules,
 };
 use lithe_protocol::{CoreError, ErrorCode};
 use lithe_workspace::{self as workspace, fs};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
+
+mod postings;
+use postings::{unique_trigrams, FileTrigrams, Postings};
 
 /// A workspace-local search index shared by file search, Search Everywhere and
 /// Replace in Files. The postings are file-level on purpose: the final matcher
@@ -18,7 +22,7 @@ pub(crate) struct WorkspaceSearchIndex {
     files: Vec<Option<IndexedFile>>,
     free_ids: Vec<u32>,
     path_to_id: HashMap<String, u32>,
-    postings: HashMap<u32, Vec<u32>>,
+    postings: Postings,
     names_only: bool,
     max_file_bytes: u64,
 }
@@ -26,7 +30,6 @@ pub(crate) struct WorkspaceSearchIndex {
 /// Searchable file contents stored under a stable numeric ID.
 pub(crate) struct IndexedFile {
     pub(crate) path: String,
-    trigrams: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,22 +354,38 @@ impl WorkspaceSearchIndex {
             policy.prefetch_git_answers(rules)?;
         }
         collect_files(root, root, rules, &mut paths, policy.as_deref())?;
-        let mut index = Self {
-            files: Vec::new(),
-            free_ids: Vec::new(),
-            path_to_id: HashMap::with_capacity(paths.len()),
-            postings: HashMap::new(),
-            names_only,
-            max_file_bytes: rules.max_file_bytes,
-        };
-        for path in paths {
+        let workers = background_workers();
+        let mut files = Vec::with_capacity(paths.len());
+        let mut path_to_id = HashMap::with_capacity(paths.len());
+        let postings = Postings::default();
+        for batch in paths.chunks(MAX_SCAN_BATCH) {
             lithe_protocol::cancellation::check()?;
             if let Some(policy) = &policy {
                 policy.check()?;
             }
-            let relative = relative_path(&path, root);
-            index.add_file(&path, relative);
+            let first = u32::try_from(files.len()).expect("search index is too large");
+            if !names_only {
+                let trigrams = scan_batch(batch, workers, |path| {
+                    Ok(FileTrigrams::of(&read_text(path, rules.max_file_bytes)))
+                })?;
+                postings.append(first, &trigrams, workers)?;
+            }
+            for (id, path) in (first..).zip(batch) {
+                let path = relative_path(path, root);
+                // A folder lists each of its files once, so no path comes twice.
+                path_to_id.insert(path.clone(), id);
+                files.push(Some(IndexedFile { path }));
+            }
         }
+        postings.finish(workers)?;
+        let index = Self {
+            files,
+            free_ids: Vec::new(),
+            path_to_id,
+            postings,
+            names_only,
+            max_file_bytes: rules.max_file_bytes,
+        };
         if let Some(policy) = &policy {
             policy.check()?;
         }
@@ -377,24 +396,16 @@ impl WorkspaceSearchIndex {
         if let Some(existing) = self.path_to_id.get(&relative).copied() {
             self.remove_id(existing);
         }
-        let trigrams = if self.names_only {
-            Vec::new()
-        } else {
-            read_trigrams(path, self.max_file_bytes)
-        };
         let id = self
             .free_ids
             .pop()
             .unwrap_or_else(|| u32::try_from(self.files.len()).expect("search index is too large"));
-        for trigram in &trigrams {
-            let posting = self.postings.entry(*trigram).or_default();
-            if let Err(position) = posting.binary_search(&id) {
-                posting.insert(position, id);
-            }
+        if !self.names_only {
+            let text = read_text(path, self.max_file_bytes);
+            self.postings.replace(id, unique_trigrams(&text));
         }
         let file = Some(IndexedFile {
             path: relative.clone(),
-            trigrams,
         });
         let id_index = id as usize;
         if id_index == self.files.len() {
@@ -429,18 +440,13 @@ impl WorkspaceSearchIndex {
     }
 
     fn remove_id(&mut self, id: u32) {
-        let Some(file) = self.files.get_mut(id as usize).and_then(Option::take) else {
-            return;
-        };
-        for trigram in file.trigrams {
-            if let Some(posting) = self.postings.get_mut(&trigram) {
-                posting.retain(|value| *value != id);
-                if posting.is_empty() {
-                    self.postings.remove(&trigram);
-                }
+        let removed = self.files.get_mut(id as usize).and_then(Option::take);
+        if removed.is_some() {
+            if !self.names_only {
+                self.postings.replace(id, Vec::new());
             }
+            self.free_ids.push(id);
         }
-        self.free_ids.push(id);
     }
 
     fn has_descendant(&self, relative: &str) -> bool {
@@ -479,32 +485,13 @@ impl WorkspaceSearchIndex {
         if trigrams.is_empty() {
             return self.all_file_ids();
         }
-        let mut postings = Vec::with_capacity(trigrams.len());
-        for trigram in trigrams {
-            let Some(posting) = self.postings.get(&trigram) else {
-                return Vec::new();
-            };
-            postings.push(posting);
-        }
-        postings.sort_by_key(|posting| posting.len());
-        let mut candidates = postings[0]
-            .iter()
-            .copied()
-            .filter(|id| self.file(*id).is_some())
-            .collect::<Vec<_>>();
-        candidates.retain(|id| {
-            postings[1..]
-                .iter()
-                .all(|posting| posting.binary_search(id).is_ok())
-        });
-        candidates.sort_unstable();
-        candidates
+        self.postings.files_with_all(&trigrams)
     }
 
     pub(crate) fn stats(&self) -> SearchIndexStats {
         SearchIndexStats {
             file_count: self.files.iter().filter(|file| file.is_some()).count(),
-            posting_count: self.postings.values().map(Vec::len).sum(),
+            posting_count: self.postings.len(),
         }
     }
 }
@@ -596,26 +583,9 @@ fn collect_files(
     Ok(())
 }
 
-fn read_trigrams(path: &Path, limit: u64) -> Vec<u32> {
-    crate::files::read_searchable_text_limit(path, limit)
-        .map(|text| unique_trigrams(&text))
-        .unwrap_or_default()
-}
-
-fn unique_trigrams(value: &str) -> Vec<u32> {
-    let normalized = value.to_lowercase();
-    let bytes = normalized.as_bytes();
-    let mut unique = HashSet::new();
-    for window in bytes.windows(3) {
-        unique.insert(encode_trigram(window));
-    }
-    let mut result = unique.into_iter().collect::<Vec<_>>();
-    result.sort_unstable();
-    result
-}
-
-fn encode_trigram(window: &[u8]) -> u32 {
-    (u32::from(window[0]) << 16) | (u32::from(window[1]) << 8) | u32::from(window[2])
+/// The text the index knows the file at `path` by; empty when it is no searchable text.
+fn read_text(path: &Path, limit: u64) -> String {
+    crate::files::read_searchable_text_limit(path, limit).unwrap_or_default()
 }
 
 fn search_anchor(query: &str, regular_expression: bool) -> Option<String> {
