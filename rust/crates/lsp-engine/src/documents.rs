@@ -295,6 +295,10 @@ impl RuntimeSession {
                 let Some(queue) = &state.remote_diagnostics else {
                     return Ok(());
                 };
+                if !queue.tracks_ownership(edit_revision) {
+                    lithe_diagnostics::core_events::note_dropped();
+                    return Ok(());
+                }
                 queue.changes_since(edit_revision)
             };
             checked_revision = revision;

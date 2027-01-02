@@ -8761,6 +8761,58 @@ fn remote_diagnostics_backlog_does_not_delay_a_workspace_symbol_response() {
 }
 
 #[test]
+fn buffer_withdrawal_survives_workspace_queue_and_watcher_overflow() {
+    for watchers in [false, true] {
+        let workspace = TemporaryWorkspace::recursive("diagnostics-overflow");
+        let mut harness = Harness::start(|request| workspace.configure(request));
+        harness.server.complete_initialize(ready_capabilities());
+        harness.await_state(LspLifecycleState::Ready);
+        let session = harness.session();
+        let buffer = "file:///workspace/open.go";
+        harness.sync(buffer, "text");
+        let (waiting, release) = hold_remote_diagnostic(&session, 1);
+        publish_diagnostics(&session, buffer, json!(1), "visible");
+        assert_eq!(
+            diagnostic_events(&session),
+            vec![(buffer.to_owned(), vec!["visible".to_owned()])]
+        );
+        queue_diagnostics(&session, "untitled:barrier", Value::Null, "ignored");
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        queue_diagnostics(&session, buffer, json!(1), "");
+        let files =
+            (0..=MAX_WORKSPACE_DIAGNOSTIC_FILES).map(|n| format!("file:///workspace/other-{n}.go"));
+        if watchers {
+            session
+                .workspace_files_changed(
+                    files
+                        .map(|uri| WorkspaceFileChange {
+                            uri,
+                            kind: WorkspaceFileChangeKind::Changed,
+                        })
+                        .collect(),
+                )
+                .unwrap();
+        } else {
+            for uri in files {
+                queue_diagnostics(&session, &uri, Value::Null, "disk");
+            }
+        }
+        release.send(()).unwrap();
+        session.wait_for_diagnostics();
+        assert_eq!(
+            diagnostic_events(&session),
+            vec![(buffer.to_owned(), vec![])],
+            "watcher burst: {watchers}"
+        );
+        assert!(session.lock_state().unwrap().client.diagnostics[buffer].is_empty());
+        session.stop().unwrap();
+        harness.server.exit(Some(0));
+        harness.await_state(LspLifecycleState::Stopped);
+        harness.engine.destroy(&session.id).unwrap();
+    }
+}
+
+#[test]
 fn remote_diagnostics_open_preserves_unrelated_queued_withdrawals() {
     let workspace = TemporaryWorkspace::recursive("diagnostic-withdrawals");
     let mut harness = Harness::start(|request| workspace.configure(request));

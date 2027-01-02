@@ -12,6 +12,7 @@ struct Publication {
     version: Option<i64>,
     /// Host withdrawals carry only a workspace URI, never a wire payload.
     message: Option<String>,
+    buffer: bool,
     edit_revision: u64,
 }
 
@@ -30,6 +31,7 @@ pub(super) struct RemoteDiagnostics {
     policy_revision: Option<u64>,
     edit_revision: u64,
     ownership_revision: u64,
+    ownership_floor: u64,
     changed: BTreeMap<Arc<str>, Arc<OwnershipChange>>,
     changed_bytes: usize,
     edited: BTreeMap<String, u64>,
@@ -51,7 +53,7 @@ impl RemoteDiagnostics {
         value: &Value,
         message: String,
         policy_revision: Option<u64>,
-        coalesce: bool,
+        buffer: bool,
     ) -> bool {
         let params = &value["params"];
         let Some(uri) = params["uri"].as_str() else {
@@ -82,9 +84,9 @@ impl RemoteDiagnostics {
             message
         };
         let wake = self.pending.is_empty();
-        if coalesce {
+        if !buffer {
             if let Some(index) = self.pending.iter().position(|item| {
-                item.message.is_some() && item.uri == uri && item.version == version
+                !item.buffer && item.message.is_some() && item.uri == uri && item.version == version
             }) {
                 self.bytes -= self.pending.remove(index).unwrap().bytes();
             }
@@ -93,6 +95,7 @@ impl RemoteDiagnostics {
             uri: uri.to_owned(),
             version,
             message: Some(message),
+            buffer,
             edit_revision: self.edit_revision,
         };
         // Append replacements at their new position to preserve the wire
@@ -100,8 +103,16 @@ impl RemoteDiagnostics {
         while self.pending.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES
             || self.bytes + item.bytes() > MAX_PENDING_BYTES
         {
-            self.pop().expect("a single publication fits the budget");
+            // A project compilation must not evict a buffer's update or
+            // withdrawal. Preserve wire order among the surviving frames.
             lithe_diagnostics::core_events::note_dropped();
+            if let Some(index) = self.pending.iter().position(|frame| !frame.buffer) {
+                self.bytes -= self.pending.remove(index).unwrap().bytes();
+            } else if item.buffer {
+                self.pop().expect("a single publication fits the budget");
+            } else {
+                return false;
+            }
         }
         self.bytes += item.bytes();
         self.pending.push_back(item);
@@ -123,6 +134,7 @@ impl RemoteDiagnostics {
             uri: uri.to_owned(),
             version: None,
             message: None,
+            buffer: false,
             edit_revision: self.edit_revision,
         });
         wake
@@ -158,7 +170,13 @@ impl RemoteDiagnostics {
             if self.changed.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES
                 || self.changed_bytes + uri.len() > MAX_PENDING_BYTES
             {
-                *self = Self::default();
+                // Forget only unresolved ownership. Known buffers still have
+                // per-document edit revisions and must survive watcher bursts.
+                self.edit_revision += 1;
+                self.ownership_revision = self.edit_revision;
+                self.ownership_floor = self.edit_revision;
+                self.changed.clear();
+                self.changed_bytes = 0;
                 return;
             }
             self.changed_bytes += uri.len();
@@ -174,6 +192,11 @@ impl RemoteDiagnostics {
                 resolved: OnceLock::new(),
             }),
         );
+    }
+
+    /// Older unresolved paths cannot be checked after a watcher overflow.
+    pub(super) fn tracks_ownership(&self, revision: u64) -> bool {
+        revision >= self.ownership_floor
     }
 
     /// Only the files touched since receipt can invalidate a queued disk report.
@@ -353,7 +376,7 @@ mod tests {
         let mut queue = RemoteDiagnostics::default();
         for n in 0..=MAX_WORKSPACE_DIAGNOSTIC_FILES {
             let value = json!({"params":{"uri":format!("file:///{n}"), "diagnostics":[]}});
-            queue.enqueue(&value, value.to_string(), None, true);
+            queue.enqueue(&value, value.to_string(), None, false);
         }
         assert_eq!(queue.pending.len(), MAX_WORKSPACE_DIAGNOSTIC_FILES);
         assert!(!queue.enqueue_withdrawal("file:///link"));
@@ -363,7 +386,7 @@ mod tests {
             let value = json!({"params":{
                 "uri":name, "diagnostics":[{"message":"x".repeat(MAX_PENDING_BYTES / 2)}]
             }});
-            queue.enqueue(&value, value.to_string(), None, true);
+            queue.enqueue(&value, value.to_string(), None, false);
         }
         assert!(queue.bytes <= MAX_PENDING_BYTES);
         assert_eq!(queue.pop().unwrap().uri, "second");
@@ -379,11 +402,11 @@ mod tests {
         let mut value = json!({"params":{
             "uri":"file:///buffer", "version":2, "diagnostics":[{"message":"current"}]
         }});
-        queue.enqueue(&value, value.to_string(), None, true);
+        queue.enqueue(&value, value.to_string(), None, false);
         value["params"]["version"] = json!(1);
-        queue.enqueue(&value, value.to_string(), None, true);
+        queue.enqueue(&value, value.to_string(), None, false);
         value["params"]["diagnostics"][0]["message"] = json!("x".repeat(MAX_PENDING_BYTES));
-        queue.enqueue(&value, value.to_string(), None, true);
+        queue.enqueue(&value, value.to_string(), None, false);
         assert_eq!(queue.pop().unwrap().version, Some(2));
         let replacement = queue.pop().unwrap();
         assert_eq!(replacement.version, Some(1));

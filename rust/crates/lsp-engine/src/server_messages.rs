@@ -33,16 +33,24 @@ impl RuntimeSession {
             if state.lifecycle != LspLifecycleState::Ready {
                 return Ok(());
             }
-            let remote = self.workspace_host.is_some();
-            let coalesce = remote
-                || !value["params"]["uri"]
-                    .as_str()
-                    .is_some_and(|uri| state.client.open_documents.contains_key(uri));
+            // Mapping a single URI only translates paths. Do not resolve links
+            // or inspect workspace files on the reader.
+            if self.workspace_host.is_some() && !can_map_diagnostic_uri(&value) {
+                return Ok(());
+            }
+            let buffer = value["params"]["uri"].as_str().is_some_and(|uri| {
+                let mapped = self
+                    .workspace_host
+                    .as_ref()
+                    .and_then(|host| host.map_uri(uri, false));
+                lithe_lsp_client::open_document_for_server_uri(
+                    &state.client.open_documents,
+                    mapped.as_deref().unwrap_or(uri),
+                )
+                .is_some()
+            });
             if let Some(queue) = &mut state.remote_diagnostics {
-                // Check before mapping can discard a query or decode a separator.
-                if (!remote || can_map_diagnostic_uri(&value))
-                    && queue.enqueue(&value, message, revision, coalesce)
-                {
+                if queue.enqueue(&value, message, revision, buffer) {
                     self.event_signal.notify_all();
                 }
             }
