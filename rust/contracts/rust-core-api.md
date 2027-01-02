@@ -4193,7 +4193,7 @@ displayName?, command?, arguments?, environment?, initializationOptions?,
 workspaceConfiguration?, script?: { path, command? } } } }`; `server` is the
 key of the chosen one, unknown members are refused, and a document is at most
 1 MiB. The layers, from weakest to strongest, are `global`
-(`<languageID>.json` in the host's user configuration directory), `project`
+(`lsp/<languageID>.json` in the host's user configuration directory), `project`
 (`.lithe/lsp/<languageID>.json`) and `local`
 (`.lithe/lsp/<languageID>.local.json`). The key of a plugin's server is
 `<pluginID>:<serverID>`; a key without `:` is a server of the user's own, which
@@ -4209,7 +4209,7 @@ server decides; a name that is not available is `missingChoice` and the first
 server runs, as it does with no choice. Overrides merge by layer: objects by
 member, any other value whole, and a layer that sets `command` drops the weaker
 layers' `arguments`. The strongest `script` wins and carries its `layer`; its
-path is relative to that document's directory. `requiresTrust` is true for a
+path must be under `scripts/` relative to that document's directory. `requiresTrust` is true for a
 server of the user's own, a replaced `command` and a script: the host then
 starts nothing in an untrusted workspace. A malformed document is left out and
 reported as `{ layer, message, line?, column? }`.
@@ -4226,7 +4226,7 @@ the script's path and writes `input` to standard input. `applyScript` accepts `{
 plan, output }` and returns `{ plan }`; blank output changes nothing, and any
 error leaves the host its unchanged plan. `edit` accepts `{ text?, edits?: [{
 kind: "select", server? } | { kind: "pluginEnabled", pluginID, serverID } | { kind: "setServer", server, value? }] }` and returns the
-formatted `{ text }`, keeping member order; no edits only formats. An invalid
+formatted `{ text }`, keeping member order; no edits only formats. A single `pluginEnabled` edit preserves the original text when a custom server or that same plugin server is already selected. An invalid
 document is `invalid_request` whose `details` is JSON `{ message, line?, column?
 }`. Cases: `rust/fixtures/lsp/server-configuration-v1.json`.
 

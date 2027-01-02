@@ -564,7 +564,7 @@
         ]
       },
       "response": {
-        "text": "{\n  \"server\": \"mine\"\n}\n"
+        "text": "{\"server\":\"mine\"}"
       }
     },
     {
@@ -598,6 +598,14 @@
       "command": "lsp.serverConfiguration.edit",
       "request": {
         "text": "{\"servers\":{\"a\":{\"cmd\":\"x\"}}}"
+      },
+      "expectedError": "invalid_request"
+    },
+    {
+      "name": "a script cannot edit a sibling language document",
+      "command": "lsp.serverConfiguration.edit",
+      "request": {
+        "text": "{\"servers\":{\"a\":{\"script\":{\"path\":\"b.json\"}}}}"
       },
       "expectedError": "invalid_request"
     },

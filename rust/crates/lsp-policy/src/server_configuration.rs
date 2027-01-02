@@ -227,7 +227,7 @@ fn validate(document: &Document) -> Result<(), String> {
         }
         if let Some(script) = &entry.script {
             if !is_script_path(&script.path) {
-                return refuse("script.path must stay inside the directory of this file.");
+                return refuse("script.path must name a file under scripts/.");
             }
             if script.command.len() > MAX_ARGUMENTS
                 || !script.command.iter().all(|text| is_text(text))
@@ -245,7 +245,7 @@ fn validate(document: &Document) -> Result<(), String> {
 
 /// A `/`-separated path that cannot leave its directory on any platform.
 fn is_script_path(path: &str) -> bool {
-    !path.is_empty()
+    path.starts_with("scripts/")
         && path.len() <= MAX_TEXT_BYTES
         && !path.contains(['\\', '\0', ':'])
         && !path
@@ -694,6 +694,8 @@ pub fn edit_command(payload: Value) -> Result<Value, CoreError> {
     } else {
         serde_json::from_str(&text).map_err(|error| document_error((error.to_string(), None)))?
     };
+    // Merely enabling a plugin must not rewrite a user's explicit choice or its formatting.
+    let activation = matches!(request.edits.as_slice(), [Edit::PluginEnabled { .. }]);
     for edit in request.edits {
         match edit {
             Edit::Select { server } => select(&mut root, server),
@@ -705,8 +707,11 @@ pub fn edit_command(payload: Value) -> Result<Value, CoreError> {
                     .get("server")
                     .and_then(Value::as_str)
                     .is_some_and(|key| !key.contains(PLUGIN_KEY_SEPARATOR));
+                let key = format!("{plugin_id}{PLUGIN_KEY_SEPARATOR}{server_id}");
+                if activation && (own || root.get("server").and_then(Value::as_str) == Some(&key)) {
+                    return Ok(json!({ "text": text }));
+                }
                 if !own {
-                    let key = format!("{plugin_id}{PLUGIN_KEY_SEPARATOR}{server_id}");
                     select(&mut root, Some(key));
                 }
             }
