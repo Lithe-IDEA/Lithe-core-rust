@@ -88,7 +88,7 @@ pub(super) fn capture(
                             ));
                         }
                         target.extend_from_slice(&bytes);
-                        if options.repository_scope.is_none()
+                        if options.repository_setup.is_none()
                             || matches!(stream, lithe_git_host::Stream::Stdout)
                         {
                             if let Some(invocation) = &mut invocation {
@@ -108,7 +108,7 @@ pub(super) fn capture(
             .and_then(|code| i32::try_from(code).ok());
         let stderr = finish_repository_setup(
             stderr,
-            options.repository_scope.as_deref_mut(),
+            options.repository_setup.as_deref_mut(),
             invocation.as_mut(),
         );
         trace.observe(exit, &stderr);

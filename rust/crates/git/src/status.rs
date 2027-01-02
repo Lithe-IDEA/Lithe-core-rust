@@ -14,19 +14,40 @@ pub fn watch_context(
         ));
     }
 
-    let repository_root = run_git(&root, &["rev-parse", "--show-toplevel"])?;
-    if repository_root.exit_code != 0 {
+    let locations = run_git(
+        &root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+        ],
+    )?;
+    if locations.exit_code != 0 {
         return Ok(None);
     }
-    let git_directory = run_git(&root, &["rev-parse", "--absolute-git-dir"])?;
-    let git_common_directory = run_git(
-        &root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-
-    let repository_root = canonical_git_output(repository_root, "repository root")?;
-    let git_directory = canonical_git_output(git_directory, "Git directory")?;
-    let git_common_directory = canonical_git_output(git_common_directory, "Git common directory")?;
+    let locations = String::from_utf8_lossy(&locations.stdout);
+    let lines = locations.lines().collect::<Vec<_>>();
+    let (repository_root, git_directory, git_common_directory) =
+        if let [repository_root, git_directory, git_common_directory] = lines[..] {
+            (
+                canonical_git_path(repository_root, "repository root")?,
+                canonical_git_path(git_directory, "Git directory")?,
+                canonical_git_path(git_common_directory, "Git common directory")?,
+            )
+        } else {
+            // A path that itself contains a line break needs an answer of its own.
+            let location = |argument: &str, label: &str| {
+                let output = run_git(&root, &["rev-parse", "--path-format=absolute", argument])?;
+                canonical_git_output(output, label)
+            };
+            (
+                location("--show-toplevel", "repository root")?,
+                location("--absolute-git-dir", "Git directory")?,
+                location("--git-common-dir", "Git common directory")?,
+            )
+        };
     let ignore_case = request
         .include_ignore_case
         .then(|| commits::git_bool_config(&repository_root, "core.ignorecase"))
@@ -47,8 +68,11 @@ fn canonical_git_output(output: GitProcessOutput, label: &str) -> Result<String,
         )
         .with_details(String::from_utf8_lossy(&output.stderr)));
     }
-    let raw_path = String::from_utf8_lossy(&output.stdout);
-    let path = PathBuf::from(raw_path.trim_end_matches(['\r', '\n']));
+    canonical_git_path(&String::from_utf8_lossy(&output.stdout), label)
+}
+
+fn canonical_git_path(output: &str, label: &str) -> Result<String, CoreError> {
+    let path = PathBuf::from(output.trim_end_matches(['\r', '\n']));
     canonicalize_simplified(&path)
         .map(|path| path.to_string_lossy().into_owned())
         .map_err(|error| {
@@ -193,21 +217,16 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
             "Workspace does not exist",
         ));
     }
-    let repository_root_output = run_git(&root, &["rev-parse", "--show-toplevel"])?;
-    if repository_root_output.exit_code != 0 {
-        return Ok(GitStatusResponse {
-            repository_root: None,
-            branch: None,
-            ahead: 0,
-            behind: 0,
-            changes: Vec::new(),
-            ignored_paths: Vec::new(),
-        });
-    }
-    let repository_root_text = String::from_utf8_lossy(&repository_root_output.stdout);
-    let repository_root_path = PathBuf::from(repository_root_text.trim_end_matches(['\r', '\n']));
-    let repository_root =
-        canonicalize_or_original(&repository_root_path).map_err(git_path_error)?;
+    // A root with a `.git` of its own is almost certainly a repository, so its status is read at
+    // once. Anywhere else, ask first: a status outside a repository is a failed command.
+    let discovered = if !lithe_workspace::is_remote() && root.join(".git").exists() {
+        None
+    } else {
+        match show_toplevel(&root)? {
+            Some(path) => Some(path),
+            None => return Ok(outside_repository()),
+        }
+    };
     // `normal` lets Git stop at each wholly untracked directory instead of
     // enumerating every file below it; the projection below restores file
     // entries for directories that are small or contain nested repositories.
@@ -235,14 +254,25 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         // so a single ignored file outside an ignored directory is still reported individually.
         arguments.push("--ignored=matching");
     }
-    let status_output = run_git(&repository_root, &arguments)?;
+    let arguments = arguments.into_iter().map(String::from).collect::<Vec<_>>();
+    // With `-z`, paths are relative to the repository root wherever the command runs, and its
+    // setup records name that root.
+    let (status_output, setup) = capture_git_with_repository_setup(&root, &arguments)?;
     let status_elapsed = status_started.elapsed();
+    let named = discovered.or(setup.worktree.filter(|_| status_output.exit_code == 0));
+    let Some(repository_root) =
+        named.map_or_else(|| show_toplevel(&root), |path| Ok(Some(path)))?
+    else {
+        return Ok(outside_repository());
+    };
     if status_output.exit_code != 0 {
         return Err(
             CoreError::new(ErrorCode::ProcessFailed, "Git status failed")
                 .with_details(String::from_utf8_lossy(&status_output.stderr)),
         );
     }
+    let repository_root =
+        canonicalize_or_original(Path::new(&repository_root)).map_err(git_path_error)?;
     let (head, ahead, behind) = branch_headers(&status_output.stdout);
     let (branch, ahead, behind) = match head {
         Some(head) if head != "(detached)" => (head, ahead, behind),
@@ -286,6 +316,27 @@ pub fn status(request: GitStatusRequest) -> Result<GitStatusResponse, CoreError>
         changes,
         ignored_paths,
     })
+}
+
+fn outside_repository() -> GitStatusResponse {
+    GitStatusResponse {
+        repository_root: None,
+        branch: None,
+        ahead: 0,
+        behind: 0,
+        changes: Vec::new(),
+        ignored_paths: Vec::new(),
+    }
+}
+
+/// The top level of the working tree that holds `root`, or `None` outside of one.
+fn show_toplevel(root: &Path) -> Result<Option<String>, CoreError> {
+    let output = run_git(root, &["rev-parse", "--show-toplevel"])?;
+    Ok((output.exit_code == 0).then(|| {
+        String::from_utf8_lossy(&output.stdout)
+            .trim_end_matches(['\r', '\n'])
+            .to_string()
+    }))
 }
 
 /// Reads the header records that open a `status --porcelain=v2 --branch -z`: the value of

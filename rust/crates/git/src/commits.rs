@@ -232,7 +232,7 @@ pub fn commit_files(request: GitCommitFilesRequest) -> Result<GitFilesResponse, 
         "-z".to_string(),
         request.commit,
     ];
-    let (output, scope) = capture_git_with_repository_setup(&root, &arguments)?;
+    let (output, setup) = capture_git_with_repository_setup(Path::new(&root), &arguments)?;
     if output.exit_code != 0 {
         return Err(
             CoreError::new(ErrorCode::ProcessFailed, "Git commit files failed")
@@ -240,14 +240,14 @@ pub fn commit_files(request: GitCommitFilesRequest) -> Result<GitFilesResponse, 
         );
     }
 
-    if exact.is_some() && scope != GitRepositoryScope::RepositoryRoot {
+    if exact.is_some() && setup.scope != GitRepositoryScope::RepositoryRoot {
         return Err(CoreError::new(
             ErrorCode::InvalidRequest,
             "Exact Git history requires a confirmed repository root",
         ));
     }
     Ok(GitFilesResponse {
-        files: parse_commit_name_status(&output.stdout, scope, exact),
+        files: parse_commit_name_status(&output.stdout, setup.scope, exact),
     })
 }
 

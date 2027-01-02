@@ -1,9 +1,10 @@
 //! Bounded Git reference snapshots and incrementally consumable history pages.
 
 use super::{
-    command_value, execute_git_readonly, execute_git_readonly_with_environment, git_process,
-    parse_commit, parse_reference, readonly_command, validate_root, GitCommandRequest,
-    GIT_COMMIT_DATE_ARGUMENT, INTERNAL_REF_PREFIX,
+    capture_explicit_config, command_value, execute_git_readonly,
+    execute_git_readonly_with_environment, git_process, parse_commit, parse_reference,
+    readonly_command, validate_root, GitCommandRequest, GitCommandResponse,
+    GIT_COMMIT_DATE_ARGUMENT, INTERNAL_REF_PREFIX, REFERENCE_FORMAT,
 };
 use crate::contracts::{
     GitCommitResponse, GitHistoryCursorCloseResponse, GitHistoryPageResponse, GitHistoryResponse,
@@ -228,129 +229,215 @@ pub fn history(request: GitHistoryRequest) -> Result<GitHistoryResponse, CoreErr
 }
 
 /// Returns references separately so paging and branch selection do not rescan them.
+///
+/// Every Git process costs several milliseconds, more on Windows, so one config read
+/// and one `for-each-ref` answer the usual case.
 pub fn references(request: GitReferencesRequest) -> Result<GitReferencesResponse, CoreError> {
     let root = validate_root(&request.root)?;
-    let user_name = git_config_value(&root, "user.name");
-    let user_email = git_config_value(&root, "user.email");
-    let reference_arguments = vec![
-        "for-each-ref".to_string(),
-        "--sort=refname".to_string(),
-        "--format=%(refname)\t%(refname:short)\t%(HEAD)\t%(upstream:short)\t%(upstream)\t%(upstream:track,nobracket)\t%(objecttype)\t%(*objecttype)"
-            .to_string(),
-        "refs/heads".to_string(),
-    ];
-    // `upstream:track` is evaluated independently for each local branch. A fixed
-    // locale keeps its machine-parsed ahead/behind labels deterministic.
-    let reference_output = execute_git_readonly_with_environment(
-        &root,
-        &reference_arguments,
-        None,
-        &[("LC_ALL".to_string(), "C".to_string())],
-    )?;
-    if reference_output.exit_code != 0 {
+    let config = ReferenceConfig::read(&root);
+    let listing = list_references(&root, &[], &["refs/heads", "refs/remotes", "refs/tags"])?;
+    if listing.exit_code != 0 {
         return Err(
             CoreError::new(ErrorCode::ProcessFailed, "Git references failed")
-                .with_details(reference_output.output),
+                .with_details(listing.output),
         );
     }
-
-    let mut references = reference_output
+    let mut references = listing
         .output
         .lines()
         .filter_map(parse_reference)
         .collect::<Vec<_>>();
-    let nonlocal_reference_output = readonly_command(GitCommandRequest {
-        root: root.clone(),
-        arguments: vec![
-            "for-each-ref".to_string(),
-            "--sort=refname".to_string(),
-            "--format=%(refname)\t%(refname:short)\t%(HEAD)\t%(upstream:short)\t%(upstream)\t%(upstream:track,nobracket)\t%(objecttype)\t%(*objecttype)"
-                .to_string(),
-            "refs/remotes".to_string(),
-            "refs/tags".to_string(),
-        ],
-        input: None,
-    })?;
-    if nonlocal_reference_output.exit_code != 0 {
-        return Err(
-            CoreError::new(ErrorCode::ProcessFailed, "Git references failed")
-                .with_details(nonlocal_reference_output.output),
-        );
+    if references.iter().any(|reference| {
+        reference.kind == "local"
+            && reference.upstream_short_name.is_none()
+            && config.may_track(&reference.short_name)
+    }) {
+        resolve_narrow_tracking(&root, &mut references)?;
     }
-    references.extend(
-        nonlocal_reference_output
-            .output
-            .lines()
-            .filter_map(parse_reference),
+    let recent_references = recent_local_references(
+        &root,
+        &references,
+        &remote_head(&listing.output),
+        RECENT_BRANCH_LIMIT,
     );
-    if references
-        .iter()
-        .any(|reference| reference.kind == "local" && reference.upstream_short_name.is_none())
-    {
-        let remotes = readonly_command(GitCommandRequest {
-            root: root.clone(),
-            arguments: vec!["remote".to_string()],
-            input: None,
-        })?;
-        if remotes.exit_code != 0 {
-            return Err(
-                CoreError::new(ErrorCode::ProcessFailed, "Git remotes failed")
-                    .with_details(remotes.output),
-            );
-        }
-        let mut tracking_arguments = Vec::new();
-        for remote in remotes.output.lines() {
-            // `git remote` can list URL-shaped promisor config names. Check a
-            // concrete tracking ref before adding a mapping to the shared read.
-            let namespace = format!("refs/remotes/{remote}");
-            if super::references::is_invalid_ref_name(&format!("{namespace}/x")) {
-                continue;
-            }
-            // A narrow fetch refspec can leave %(upstream) empty even when
-            // branch.remote/merge and the tracking ref exist. Let Git resolve
-            // that configuration with a conventional mapping for this read only.
-            tracking_arguments.extend([
-                "-c".to_string(),
-                format!("remote.{remote}.fetch=+refs/heads/*:{namespace}/*"),
-            ]);
-        }
-        if !tracking_arguments.is_empty() {
-            tracking_arguments.extend(reference_arguments);
-            let tracking = execute_git_readonly_with_environment(
-                &root,
-                &tracking_arguments,
-                None,
-                &[("LC_ALL".to_string(), "C".to_string())],
-            )?;
-            if tracking.exit_code != 0 {
-                return Err(CoreError::new(
-                    ErrorCode::ProcessFailed,
-                    "Git tracking references failed",
-                )
-                .with_details(tracking.output));
-            }
-            let mut tracked: std::collections::HashMap<_, _> = tracking
-                .output
-                .lines()
-                .filter_map(parse_reference)
-                .map(|reference| (reference.full_name.clone(), reference))
-                .collect();
-            for reference in references.iter_mut().filter(|reference| {
-                reference.kind == "local" && reference.upstream_short_name.is_none()
-            }) {
-                if let Some(tracking) = tracked.remove(&reference.full_name) {
-                    *reference = tracking;
-                }
-            }
-        }
-    }
-    let recent_references = recent_local_references(&root, &references, RECENT_BRANCH_LIMIT);
     Ok(GitReferencesResponse {
         references,
         recent_references,
-        user_name,
-        user_email,
+        user_name: config.user_name,
+        user_email: config.user_email,
     })
+}
+
+/// Lists refs in the columns [`parse_reference`] reads.
+fn list_references(
+    root: &str,
+    configuration: &[String],
+    namespaces: &[&str],
+) -> Result<GitCommandResponse, CoreError> {
+    let mut arguments = configuration.to_vec();
+    arguments.extend([
+        "for-each-ref".to_string(),
+        "--sort=refname".to_string(),
+        format!("--format={REFERENCE_FORMAT}"),
+    ]);
+    arguments.extend(namespaces.iter().map(ToString::to_string));
+    // `upstream:track` is evaluated independently for each local branch. A fixed
+    // locale keeps its machine-parsed ahead/behind labels deterministic.
+    execute_git_readonly_with_environment(
+        root,
+        &arguments,
+        None,
+        &[("LC_ALL".to_string(), "C".to_string())],
+    )
+}
+
+/// The settings the reference list needs, from a single config read.
+#[derive(Default)]
+struct ReferenceConfig {
+    user_name: Option<String>,
+    user_email: Option<String>,
+    /// Branches with a configured `merge`, or `None` when the config could not be read.
+    merging: Option<HashSet<String>>,
+}
+
+impl ReferenceConfig {
+    fn read(root: &str) -> Self {
+        let arguments = [
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^(user\.(name|email)|branch\..*\.merge)$",
+        ]
+        .map(String::from);
+        // Like the commits and branches these settings describe, ignore GIT_CONFIG.
+        match capture_explicit_config(root, &arguments) {
+            // Exit 1 means that no key matched.
+            Ok(result) if matches!(result.exit_code, 0 | 1) => {
+                Self::parse(&String::from_utf8_lossy(&result.stdout))
+            }
+            _ => Self::default(),
+        }
+    }
+
+    fn parse(output: &str) -> Self {
+        let mut config = Self::default();
+        let mut merging = HashSet::new();
+        for entry in output.split('\0') {
+            // A key without `=` has no value and no line break.
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            // The last value wins, as with `git config --get`.
+            let value = || Some(value.trim().to_string()).filter(|value| !value.is_empty());
+            match key {
+                "user.name" => config.user_name = value(),
+                "user.email" => config.user_email = value(),
+                _ => {
+                    let branch = key
+                        .strip_prefix("branch.")
+                        .and_then(|key| key.strip_suffix(".merge"));
+                    merging.extend(branch.map(str::to_string));
+                }
+            }
+        }
+        config.merging = Some(merging);
+        config
+    }
+
+    /// Git resolves no upstream for a branch without `branch.<name>.merge`.
+    fn may_track(&self, branch: &str) -> bool {
+        self.merging
+            .as_ref()
+            .is_none_or(|merging| merging.contains(branch))
+    }
+}
+
+/// Fills in upstreams that a narrow fetch refspec hides.
+///
+/// Such a refspec can leave `%(upstream)` empty even when branch.remote/merge and the
+/// tracking ref exist. Let Git resolve that configuration with a conventional mapping
+/// for this read only.
+fn resolve_narrow_tracking(
+    root: &str,
+    references: &mut [GitReferenceResponse],
+) -> Result<(), CoreError> {
+    let remotes = readonly_command(GitCommandRequest {
+        root: root.to_string(),
+        arguments: vec!["remote".to_string()],
+        input: None,
+    })?;
+    if remotes.exit_code != 0 {
+        return Err(
+            CoreError::new(ErrorCode::ProcessFailed, "Git remotes failed")
+                .with_details(remotes.output),
+        );
+    }
+    let mut mappings = Vec::new();
+    for remote in remotes.output.lines() {
+        // `git remote` can list URL-shaped promisor config names. Check a
+        // concrete tracking ref before adding a mapping to the shared read.
+        let namespace = format!("refs/remotes/{remote}");
+        if super::references::is_invalid_ref_name(&format!("{namespace}/x")) {
+            continue;
+        }
+        mappings.extend([
+            "-c".to_string(),
+            format!("remote.{remote}.fetch=+refs/heads/*:{namespace}/*"),
+        ]);
+    }
+    if mappings.is_empty() {
+        return Ok(());
+    }
+    let tracking = list_references(root, &mappings, &["refs/heads"])?;
+    if tracking.exit_code != 0 {
+        return Err(
+            CoreError::new(ErrorCode::ProcessFailed, "Git tracking references failed")
+                .with_details(tracking.output),
+        );
+    }
+    let mut tracked: std::collections::HashMap<_, _> = tracking
+        .output
+        .lines()
+        .filter_map(parse_reference)
+        .map(|reference| (reference.full_name.clone(), reference))
+        .collect();
+    for reference in references
+        .iter_mut()
+        .filter(|reference| reference.kind == "local" && reference.upstream_short_name.is_none())
+    {
+        if let Some(tracking) = tracked.remove(&reference.full_name) {
+            *reference = tracking;
+        }
+    }
+    Ok(())
+}
+
+/// What a reference listing says about `refs/remotes/origin/HEAD`.
+#[derive(Debug, PartialEq, Eq)]
+enum RemoteHead {
+    /// It points to this branch of the remote.
+    Branch(String),
+    /// Nothing was ever fetched from `origin`, or its HEAD is not symbolic.
+    Absent,
+    /// It is not listed: it does not exist, or the branch it points to is gone.
+    Unlisted,
+}
+
+fn remote_head(listing: &str) -> RemoteHead {
+    let mut origin = listing
+        .lines()
+        .filter(|line| line.starts_with("refs/remotes/origin/"))
+        .peekable();
+    if origin.peek().is_none() {
+        return RemoteHead::Absent;
+    }
+    let Some(head) = origin.find(|line| line.starts_with("refs/remotes/origin/HEAD\t")) else {
+        return RemoteHead::Unlisted;
+    };
+    let target = head.rsplit('\t').next().unwrap_or_default();
+    target
+        .strip_prefix("refs/remotes/origin/")
+        .map_or(RemoteHead::Absent, |branch| {
+            RemoteHead::Branch(branch.to_string())
+        })
 }
 
 /// Returns the next page from one bounded Git log stream.
@@ -1728,6 +1815,7 @@ fn invalid_history_cursor(cursor: &str) -> CoreError {
 fn recent_local_references(
     root: &str,
     references: &[GitReferenceResponse],
+    remote_head: &RemoteHead,
     limit: usize,
 ) -> Vec<GitReferenceResponse> {
     let local_references = references
@@ -1770,23 +1858,25 @@ fn recent_local_references(
     }
 
     if recent.len() < limit {
-        if let Some(remote_head) = command_value(
-            root,
-            &[
-                "symbolic-ref",
-                "--quiet",
-                "--short",
-                "refs/remotes/origin/HEAD",
-            ],
-        ) {
-            append_recent_reference(
-                &mut recent,
-                &local_references,
-                remote_head
-                    .split_once('/')
-                    .map_or(remote_head.as_str(), |(_, branch)| branch),
-                limit,
-            );
+        let default_branch = match remote_head {
+            RemoteHead::Branch(branch) => Some(branch.clone()),
+            RemoteHead::Absent => None,
+            RemoteHead::Unlisted => command_value(
+                root,
+                &[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ],
+            )
+            .map(|head| match head.split_once('/') {
+                Some((_, branch)) => branch.to_string(),
+                None => head,
+            }),
+        };
+        if let Some(branch) = default_branch {
+            append_recent_reference(&mut recent, &local_references, &branch, limit);
         }
     }
     for branch in DEFAULT_BRANCH_FALLBACKS {
@@ -1828,20 +1918,6 @@ fn append_recent_reference<'a>(
 }
 
 /// Reads one optional repository configuration value without failing the snapshot.
-fn git_config_value(root: &str, key: &str) -> Option<String> {
-    let response = readonly_command(GitCommandRequest {
-        root: root.to_string(),
-        arguments: vec!["config".to_string(), "--get".to_string(), key.to_string()],
-        input: None,
-    })
-    .ok()?;
-    if response.exit_code != 0 {
-        return None;
-    }
-    let value = response.output.trim();
-    (!value.is_empty()).then(|| value.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2063,6 +2139,48 @@ mod tests {
         }));
         assert_eq!(changed["data"]["historyChanged"], true, "{changed}");
         assert_eq!(changed["data"]["commits"], json!([]));
+    }
+
+    #[test]
+    fn reference_config_keeps_the_last_identity_and_the_branches_that_merge() {
+        let config = super::ReferenceConfig::parse(
+            "user.name\nGlobal\0user.email\na@example.invalid\0user.name\n Local \0\
+             branch.feat/Login.merge\nrefs/heads/login\0branch.bare.merge\0",
+        );
+        assert_eq!(config.user_name.as_deref(), Some("Local"));
+        assert_eq!(config.user_email.as_deref(), Some("a@example.invalid"));
+        assert!(config.may_track("feat/Login"));
+        assert!(config.may_track("bare"));
+        assert!(!config.may_track("main"));
+        // An unreadable config must not hide a tracking branch.
+        assert!(super::ReferenceConfig::default().may_track("main"));
+        // An empty value unsets the identity, as with `git config --get`.
+        let config = super::ReferenceConfig::parse("user.name\nGlobal\0user.name\0");
+        assert_eq!(config.user_name, None);
+    }
+
+    #[test]
+    fn remote_head_comes_from_the_reference_listing() {
+        use super::{remote_head, RemoteHead};
+        let line = |name: &str, target: &str| format!("{name}\t \t\t\tcommit\t\t{target}\n");
+        let main = line("refs/remotes/origin/main", "");
+        let head = line("refs/remotes/origin/HEAD", "refs/remotes/origin/team/main");
+        assert_eq!(
+            remote_head(&format!("{head}{main}")),
+            RemoteHead::Branch("team/main".into())
+        );
+        // Git leaves a HEAD out of the listing when the branch it points to is gone.
+        assert_eq!(remote_head(&main), RemoteHead::Unlisted);
+        assert_eq!(
+            remote_head(&line(
+                "refs/remotes/upstream/HEAD",
+                "refs/remotes/upstream/main"
+            )),
+            RemoteHead::Absent
+        );
+        // The alias is not offered as a branch of its own.
+        assert!(super::parse_reference(head.trim_end_matches('\n')).is_none());
+        assert!(super::parse_reference(main.trim_end_matches('\n')).is_some());
     }
 
     #[test]
