@@ -8763,53 +8763,82 @@ fn remote_diagnostics_backlog_does_not_delay_a_workspace_symbol_response() {
 #[test]
 fn buffer_withdrawal_survives_workspace_queue_and_watcher_overflow() {
     for watchers in [false, true] {
-        let workspace = TemporaryWorkspace::recursive("diagnostics-overflow");
-        let mut harness = Harness::start(|request| workspace.configure(request));
-        harness.server.complete_initialize(ready_capabilities());
-        harness.await_state(LspLifecycleState::Ready);
-        let session = harness.session();
-        let buffer = "file:///workspace/open.go";
-        harness.sync(buffer, "text");
-        let (waiting, release) = hold_remote_diagnostic(&session, 1);
-        publish_diagnostics(&session, buffer, json!(1), "visible");
-        assert_eq!(
-            diagnostic_events(&session),
-            vec![(buffer.to_owned(), vec!["visible".to_owned()])]
-        );
-        queue_diagnostics(&session, "untitled:barrier", Value::Null, "ignored");
-        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
-        queue_diagnostics(&session, buffer, json!(1), "");
-        let files =
-            (0..=MAX_WORKSPACE_DIAGNOSTIC_FILES).map(|n| format!("file:///workspace/other-{n}.go"));
-        if watchers {
-            session
-                .workspace_files_changed(
-                    files
-                        .map(|uri| WorkspaceFileChange {
-                            uri,
-                            kind: WorkspaceFileChangeKind::Changed,
-                        })
-                        .collect(),
-                )
-                .unwrap();
-        } else {
-            for uri in files {
-                queue_diagnostics(&session, &uri, Value::Null, "disk");
+        check_buffer_overflow(watchers, "direct");
+        #[cfg(unix)]
+        for kind in ["linked buffer", "linked report"] {
+            check_buffer_overflow(watchers, kind);
+        }
+    }
+}
+
+fn check_buffer_overflow(watchers: bool, kind: &str) {
+    let workspace = TemporaryWorkspace::recursive("diagnostics-overflow");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness.server.complete_initialize(ready_capabilities());
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let (buffer, reported) = match kind {
+        #[cfg(unix)]
+        "linked buffer" | "linked report" => {
+            let file = workspace.root.join("reactor/module-a/nested/main.go");
+            let link = workspace.root.join("linked.go");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            let link = url::Url::from_file_path(link).unwrap().to_string();
+            let real = url::Url::from_file_path(file.canonicalize().unwrap())
+                .unwrap()
+                .to_string();
+            if kind == "linked buffer" {
+                (link, real)
+            } else {
+                (real, link)
             }
         }
-        release.send(()).unwrap();
-        session.wait_for_diagnostics();
-        assert_eq!(
-            diagnostic_events(&session),
-            vec![(buffer.to_owned(), vec![])],
-            "watcher burst: {watchers}"
-        );
-        assert!(session.lock_state().unwrap().client.diagnostics[buffer].is_empty());
-        session.stop().unwrap();
-        harness.server.exit(Some(0));
-        harness.await_state(LspLifecycleState::Stopped);
-        harness.engine.destroy(&session.id).unwrap();
+        _ => (
+            "file:///workspace/open.go".to_owned(),
+            "file:///workspace/open.go".to_owned(),
+        ),
+    };
+    let buffer = buffer.as_str();
+    harness.sync(buffer, "text");
+    let (waiting, release) = hold_remote_diagnostic(&session, 1);
+    publish_diagnostics(&session, &reported, json!(1), "visible");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(buffer.to_owned(), vec!["visible".to_owned()])]
+    );
+    queue_diagnostics(&session, "untitled:barrier", Value::Null, "ignored");
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    queue_diagnostics(&session, &reported, json!(1), "");
+    let files =
+        (0..=MAX_WORKSPACE_DIAGNOSTIC_FILES).map(|n| format!("file:///workspace/other-{n}.go"));
+    if watchers {
+        session
+            .workspace_files_changed(
+                files
+                    .map(|uri| WorkspaceFileChange {
+                        uri,
+                        kind: WorkspaceFileChangeKind::Changed,
+                    })
+                    .collect(),
+            )
+            .unwrap();
+    } else {
+        for uri in files {
+            queue_diagnostics(&session, &uri, Value::Null, "disk");
+        }
     }
+    release.send(()).unwrap();
+    session.wait_for_diagnostics();
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(buffer.to_owned(), vec![])],
+        "{kind}, watcher burst: {watchers}"
+    );
+    assert!(session.lock_state().unwrap().client.diagnostics[buffer].is_empty());
+    session.stop().unwrap();
+    harness.server.exit(Some(0));
+    harness.await_state(LspLifecycleState::Stopped);
+    harness.engine.destroy(&session.id).unwrap();
 }
 
 #[test]

@@ -43,11 +43,13 @@ impl RuntimeSession {
                     .workspace_host
                     .as_ref()
                     .and_then(|host| host.map_uri(uri, false));
-                lithe_lsp_client::open_document_for_server_uri(
-                    &state.client.open_documents,
-                    mapped.as_deref().unwrap_or(uri),
-                )
-                .is_some()
+                let uri = mapped.as_deref().unwrap_or(uri);
+                lithe_lsp_client::open_document_for_server_uri(&state.client.open_documents, uri)
+                    .is_some()
+                    || state
+                        .remote_diagnostics
+                        .as_ref()
+                        .is_some_and(|queue| queue.known_alias(uri))
             });
             if let Some(queue) = &mut state.remote_diagnostics {
                 if queue.enqueue(&value, message, revision, buffer) {

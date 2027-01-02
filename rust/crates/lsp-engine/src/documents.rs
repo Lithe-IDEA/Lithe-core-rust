@@ -295,7 +295,7 @@ impl RuntimeSession {
                 let Some(queue) = &state.remote_diagnostics else {
                     return Ok(());
                 };
-                if !queue.tracks_ownership(edit_revision) {
+                if !queue.tracks_ownership(edit_revision) && !queue.known_alias(uri) {
                     lithe_diagnostics::core_events::note_dropped();
                     return Ok(());
                 }
@@ -387,6 +387,16 @@ impl RuntimeSession {
         {
             return Ok(());
         }
+        if open.is_none()
+            && !queue.tracks_ownership(edit_revision)
+            && !redirected
+                .as_deref()
+                .is_some_and(|buffer| queue.confirms_alias(buffer, uri))
+        {
+            // A watcher overflow cannot grant a different buffer or a disk
+            // file ownership of a previously reported link.
+            return Ok(());
+        }
         if open.is_none() && !queue.paths_current(checked_revision) {
             // This worker is the only disk publisher. A queued withdrawal can
             // still clear an earlier disk key, but must never enter a new buffer.
@@ -416,31 +426,34 @@ impl RuntimeSession {
         else {
             return Ok(());
         };
+        let source = uri;
         let uri = event.uri.expect("diagnostic event has a document");
         let diagnostics = event.diagnostics.unwrap_or_default();
-        if !state.client.open_documents.contains_key(&uri) {
-            if diagnostics.is_empty() {
-                if state.workspace_diagnostics.remove(&uri).is_none() {
-                    return Ok(());
-                }
-            } else if let (Some(path), Some((_, reported))) = (resolved, target) {
-                // A stalled consumer may also have withdrawals queued for
-                // files no longer counted in the active set.
-                if !state.workspace_diagnostics.contains_key(&uri)
-                    && (state.workspace_diagnostics.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES
-                        || state.events.len() >= 2 * MAX_WORKSPACE_DIAGNOSTIC_FILES)
-                {
-                    lithe_diagnostics::core_events::note_dropped();
-                    return Ok(());
-                }
-                state.workspace_diagnostics.insert(
-                    uri.clone(),
-                    DiskDiagnosticFile {
-                        real: path.to_owned(),
-                        reported,
-                    },
-                );
+        if state.client.open_documents.contains_key(&uri) {
+            if let Some(queue) = &mut state.remote_diagnostics {
+                queue.record_source(&uri, source, !diagnostics.is_empty());
             }
+        } else if diagnostics.is_empty() {
+            if state.workspace_diagnostics.remove(&uri).is_none() {
+                return Ok(());
+            }
+        } else if let (Some(path), Some((_, reported))) = (resolved, target) {
+            // A stalled consumer may also have withdrawals queued for
+            // files no longer counted in the active set.
+            if !state.workspace_diagnostics.contains_key(&uri)
+                && (state.workspace_diagnostics.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES
+                    || state.events.len() >= 2 * MAX_WORKSPACE_DIAGNOSTIC_FILES)
+            {
+                lithe_diagnostics::core_events::note_dropped();
+                return Ok(());
+            }
+            state.workspace_diagnostics.insert(
+                uri.clone(),
+                DiskDiagnosticFile {
+                    real: path.to_owned(),
+                    reported,
+                },
+            );
         }
         push_diagnostics_event(self, &mut state, &uri, event.version, diagnostics);
         Ok(())

@@ -35,6 +35,8 @@ pub(super) struct RemoteDiagnostics {
     changed: BTreeMap<Arc<str>, Arc<OwnershipChange>>,
     changed_bytes: usize,
     edited: BTreeMap<String, u64>,
+    // At most the latest alternate URI of each buffer with visible diagnostics.
+    aliases: BTreeMap<String, String>,
 }
 
 /// Resolve a changed link once on the worker, never under the session lock.
@@ -146,9 +148,28 @@ impl RemoteDiagnostics {
         Some(item)
     }
 
+    /// This cache only protects a frame in transit. The worker still resolves
+    /// the path and checks for a unique, current buffer before applying it.
+    pub(super) fn known_alias(&self, uri: &str) -> bool {
+        self.aliases.values().any(|reported| reported == uri)
+    }
+
+    pub(super) fn record_source(&mut self, buffer: &str, source: &str, visible: bool) {
+        if visible && source != buffer {
+            self.aliases.insert(buffer.to_owned(), source.to_owned());
+        } else {
+            self.aliases.remove(buffer);
+        }
+    }
+
+    pub(super) fn confirms_alias(&self, buffer: &str, source: &str) -> bool {
+        self.aliases.get(buffer).is_some_and(|uri| uri == source)
+    }
+
     /// Track only buffers changed while reports were outstanding. Reopening
     /// the same URI starts at version one again, but has a new revision here.
     pub(super) fn edited(&mut self, uri: &str) {
+        self.aliases.remove(uri);
         if self.validating.is_none() && self.pending.is_empty() {
             return;
         }
