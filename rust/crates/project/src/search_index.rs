@@ -1,6 +1,6 @@
 //! Incremental workspace search indexing with exact final-content matching.
 
-use crate::file_scan::{background_workers, scan_batch, MAX_SCAN_BATCH};
+use crate::file_scan::{background_workers, scan_batch, scan_workers, MAX_SCAN_BATCH};
 use crate::files::{
     is_inside_nested_linked_worktree, relative_path, visible_children, VisibilityRules,
 };
@@ -353,8 +353,13 @@ impl WorkspaceSearchIndex {
         if let Some(policy) = &policy {
             policy.prefetch_git_answers(rules)?;
         }
-        collect_files(root, root, rules, &mut paths, policy.as_deref())?;
-        let workers = background_workers();
+        // Somebody may wait for the names, while the contents are read ahead.
+        let workers = if names_only {
+            scan_workers()
+        } else {
+            background_workers()
+        };
+        collect_files(root, root, rules, &mut paths, policy.as_deref(), workers)?;
         let mut files = Vec::with_capacity(paths.len());
         let mut path_to_id = HashMap::with_capacity(paths.len());
         let postings = Postings::default();
@@ -526,58 +531,105 @@ pub(crate) fn canonicalize_with_missing_components(path: &Path) -> Option<PathBu
     Some(normalized)
 }
 
+/// One folder of the walk of [`collect_files`].
+#[derive(Default)]
+struct WalkedFolder {
+    /// Positions in the walk of the folders directly inside, in listing order.
+    folders: Vec<usize>,
+    files: Vec<PathBuf>,
+}
+
+/// Adds the searchable files under `path` to `files`: those of each folder after those of the
+/// folders inside it, in listing order.
+///
+/// The folders of one depth are read on `workers` threads. What to leave out is decided on this
+/// thread, which holds the cancellation scope and may have to ask Git.
 fn collect_files(
     root: &Path,
     path: &Path,
     rules: &VisibilityRules,
     files: &mut Vec<PathBuf>,
     policy: Option<&super::indexing::IndexingContext>,
+    workers: usize,
 ) -> Result<(), CoreError> {
+    let included = |path: &Path, is_directory: bool| -> Result<bool, CoreError> {
+        if is_directory && rules.is_delegated(path) {
+            return Ok(false);
+        }
+        let Some(policy) = policy else {
+            return Ok(true);
+        };
+        let relative = relative_path(path, root);
+        let reason = policy.search_reason(&relative, is_directory, rules.include_ignored)?;
+        Ok(reason.is_none())
+    };
+    // A linked folder is checked against the policy while it is listed.
+    let workers = if rules.follow_symlinks { 1 } else { workers };
     lithe_protocol::cancellation::check()?;
-    if rules.is_delegated(path) {
+    if !included(path, true)? {
         return Ok(());
     }
-    if let Some(policy) = policy {
-        if policy
-            .search_reason(&relative_path(path, root), true, rules.include_ignored)?
-            .is_some()
-        {
-            return Ok(());
-        }
-    }
-    let children = match visible_children(path, root, rules) {
-        Ok(listing) => listing.children,
-        Err(error)
-            if path != root
-                && matches!(
-                    error.code,
-                    ErrorCode::PermissionDenied | ErrorCode::WorkspaceNotFound
-                ) =>
-        {
-            // A transient/inaccessible descendant must not hide unrelated workspace results.
-            // Log only a workspace-relative path; root errors and cancellation still propagate.
-            lithe_diagnostics::core_events::directory_skipped(
-                "app.search.directory_skipped",
-                &relative_path(path, root),
-                &error.code,
-            );
-            return Ok(());
-        }
-        Err(error) => return Err(error),
-    };
-    for (child, is_directory) in children {
-        if is_directory {
-            collect_files(root, &child, rules, files, policy)?;
-        } else {
-            if let Some(policy) = policy {
-                if policy
-                    .search_reason(&relative_path(&child, root), false, rules.include_ignored)?
-                    .is_some()
-                {
-                    continue;
+    let mut walked = vec![WalkedFolder::default()];
+    let mut depth = vec![(0, path.to_path_buf())];
+    while !depth.is_empty() {
+        let mut next = Vec::new();
+        for batch in depth.chunks(MAX_SCAN_BATCH) {
+            let listings = scan_batch(batch, workers, |(_, folder)| {
+                Ok(visible_children(folder, root, rules).map(|listing| listing.children))
+            })?;
+            for ((at, folder), listing) in batch.iter().zip(listings) {
+                let children = match listing {
+                    Ok(children) => children,
+                    Err(error)
+                        if folder != root
+                            && matches!(
+                                error.code,
+                                ErrorCode::PermissionDenied | ErrorCode::WorkspaceNotFound
+                            ) =>
+                    {
+                        // A transient/inaccessible descendant must not hide unrelated workspace
+                        // results. Log only a workspace-relative path; root errors and
+                        // cancellation still propagate.
+                        lithe_diagnostics::core_events::directory_skipped(
+                            "app.search.directory_skipped",
+                            &relative_path(folder, root),
+                            &error.code,
+                        );
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                for (child, is_directory) in children {
+                    if !included(&child, is_directory)? {
+                        continue;
+                    }
+                    if is_directory {
+                        let folder = walked.len();
+                        walked[*at].folders.push(folder);
+                        next.push((folder, child));
+                        walked.push(WalkedFolder::default());
+                    } else {
+                        walked[*at].files.push(child);
+                    }
                 }
             }
-            files.push(child);
+        }
+        depth = next;
+    }
+    // Each folder comes up twice: first its folders go on top of it, then its files are taken.
+    let mut pending = vec![(0, false)];
+    while let Some((at, folders_done)) = pending.pop() {
+        if folders_done {
+            files.append(&mut walked[at].files);
+        } else {
+            pending.push((at, true));
+            pending.extend(
+                walked[at]
+                    .folders
+                    .iter()
+                    .rev()
+                    .map(|&folder| (folder, false)),
+            );
         }
     }
     Ok(())
@@ -872,6 +924,39 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_on_several_threads_keeps_the_order_of_a_walk_folder_by_folder() {
+        let workspace = crate::test_support::temporary_root("parallel-walk");
+        for folder in 0..40 {
+            let inside = workspace.join(format!("f{folder:02}/inner{}", folder % 3));
+            fs::create_dir_all(&inside).unwrap();
+            fs::write(inside.join("B.txt"), "").unwrap();
+            fs::write(inside.join("a.txt"), "").unwrap();
+            fs::write(workspace.join(format!("f{folder:02}/own.txt")), "").unwrap();
+        }
+        fs::write(workspace.join("top.txt"), "").unwrap();
+        fn expected(folder: &Path, root: &Path, rules: &VisibilityRules, files: &mut Vec<PathBuf>) {
+            for (child, is_directory) in visible_children(folder, root, rules).unwrap().children {
+                if is_directory {
+                    expected(&child, root, rules, files);
+                } else {
+                    files.push(child);
+                }
+            }
+        }
+        let root = workspace.canonicalize().unwrap();
+        let rules = VisibilityRules::new(Vec::new(), Vec::new());
+        let mut one_by_one = Vec::new();
+        expected(&root, &root, &rules, &mut one_by_one);
+        assert_eq!(one_by_one.len(), 121);
+        for workers in [1, 4] {
+            let mut walked = Vec::new();
+            collect_files(&root, &root, &rules, &mut walked, None, workers).unwrap();
+            assert_eq!(walked, one_by_one);
+        }
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
     fn missing_descendants_are_skipped_but_root_and_cancellation_errors_propagate() {
         let root = crate::test_support::temporary_root("search-missing-descendant");
         let rules = VisibilityRules {
@@ -883,10 +968,10 @@ mod tests {
             hidden_file_patterns: vec![],
         };
         let mut paths = Vec::new();
-        assert!(collect_files(&root, &root.join("vanished"), &rules, &mut paths, None).is_ok());
+        assert!(collect_files(&root, &root.join("vanished"), &rules, &mut paths, None, 4).is_ok());
         assert!(paths.is_empty());
         assert!(matches!(
-            collect_files(&root, &root, &rules, &mut paths, None)
+            collect_files(&root, &root, &rules, &mut paths, None, 4)
                 .unwrap_err()
                 .code,
             ErrorCode::WorkspaceNotFound
@@ -895,7 +980,7 @@ mod tests {
         let _scope = lithe_protocol::cancellation::Scope::begin(Some(operation_id.clone()), None);
         assert!(lithe_protocol::cancellation::cancel(&operation_id));
         assert!(matches!(
-            collect_files(&root, &root.join("vanished"), &rules, &mut paths, None)
+            collect_files(&root, &root.join("vanished"), &rules, &mut paths, None, 4)
                 .unwrap_err()
                 .code,
             ErrorCode::Cancelled
@@ -962,7 +1047,7 @@ mod tests {
         };
         let mut paths = Vec::new();
         assert!(matches!(
-            collect_files(&blocked, &blocked, &rules, &mut paths, None)
+            collect_files(&blocked, &blocked, &rules, &mut paths, None, 4)
                 .unwrap_err()
                 .code,
             ErrorCode::PermissionDenied
