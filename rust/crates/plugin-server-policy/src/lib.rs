@@ -363,6 +363,11 @@ impl PluginServerState {
             .collect()
     }
 
+    /// When the first request waiting for a gate runs out of time.
+    pub fn next_held_deadline(&self) -> Option<Instant> {
+        self.held.iter().map(|held| held.deadline).min()
+    }
+
     /// Every request still waiting for a gate, for a session that ended.
     pub fn all_held(&self) -> Vec<Waiter> {
         self.held.iter().map(HeldRequest::waiter).collect()

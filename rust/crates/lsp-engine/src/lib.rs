@@ -61,7 +61,12 @@ const MAX_VCS_PROVIDER_TIMEOUT_MS: u64 = 60 * 60_000;
 const MAX_TOOLCHAIN_QUERY_TIMEOUT_MS: u64 = 60_000;
 /// Bounds one provider request; the host can cancel sooner when a snapshot expires.
 const MAX_KEYMAP_IMPORT_TIMEOUT_MS: u64 = 60_000;
-const MONITOR_INTERVAL_MS: u64 = 10;
+/// How often a session looks for an exit that is about to happen, or tries a busy writer again.
+const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// The longest the monitor of a session sleeps; see `RuntimeSession::monitor_pause`.
+const IDLE_MONITOR_INTERVAL: Duration = Duration::from_millis(250);
+/// The outbound worker is woken for every message, so this only bounds a missed wake-up.
+const IDLE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(1);
 /// Shared plugin diagnostic budget per process session and monotonic minute.
 const MAX_PLUGIN_DIAGNOSTICS_PER_MINUTE: u16 = 600;
 
@@ -90,6 +95,7 @@ mod requests;
 mod server_messages;
 mod state;
 mod validation;
+mod wakeup;
 
 use configuration::*;
 use documents::*;
@@ -105,6 +111,7 @@ use provider_events::*;
 pub use requests::*;
 use state::*;
 use validation::*;
+use wakeup::Wakeup;
 
 /// Applies a plugin setting with `effect: immediate` without a restart.
 ///
