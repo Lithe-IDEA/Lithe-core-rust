@@ -4,12 +4,15 @@
 use super::*;
 
 impl RuntimeSession {
-    pub(crate) fn handle_server_message(&self, message: String) -> Result<(), CoreError> {
+    pub(crate) fn handle_server_message(
+        self: &Arc<Self>,
+        message: String,
+    ) -> Result<(), CoreError> {
         self.handle_server_message_after_policy_check(message, || {})
     }
 
     pub(crate) fn handle_server_message_after_policy_check(
-        &self,
+        self: &Arc<Self>,
         message: String,
         after_policy_check: impl FnOnce(),
     ) -> Result<(), CoreError> {
@@ -21,21 +24,29 @@ impl RuntimeSession {
         // as host document commits and exclusion withdrawal.
         let _indexing_order = self.lock_indexing_roots()?;
         if value["method"] == "textDocument/publishDiagnostics" {
+            // Local policy and link checks can block on the filesystem too.
+            // Start the worker lazily for sessions that publish diagnostics.
+            self.start_remote_diagnostics(|| {})?;
+            let revision = self.diagnostic_policy_revision();
+            after_policy_check();
             let mut state = self.lock_state()?;
             if state.lifecycle != LspLifecycleState::Ready {
                 return Ok(());
             }
+            let remote = self.workspace_host.is_some();
+            let coalesce = remote
+                || !value["params"]["uri"]
+                    .as_str()
+                    .is_some_and(|uri| state.client.open_documents.contains_key(uri));
             if let Some(queue) = &mut state.remote_diagnostics {
                 // Check before mapping can discard a query or decode a separator.
-                if can_map_diagnostic_uri(&value)
-                    && queue.enqueue(&value, message, self.diagnostic_policy_revision())
+                if (!remote || can_map_diagnostic_uri(&value))
+                    && queue.enqueue(&value, message, revision, coalesce)
                 {
                     self.event_signal.notify_all();
                 }
-                return Ok(());
             }
-            drop(state);
-            return self.apply_diagnostics(&value, message.len(), None, after_policy_check);
+            return Ok(());
         }
         let outbound_order = self.lock_outbound_order()?;
         let response_id = if value.get("method").is_none() {

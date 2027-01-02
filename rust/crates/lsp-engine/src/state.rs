@@ -73,7 +73,7 @@ pub(crate) struct SessionState {
     /// Symbolic-link facts about the open documents, rebuilt lazily from
     /// `client.open_documents`.
     pub(crate) linked_document_paths: LinkedDocumentPaths,
-    /// Only remote sessions defer filesystem checks beyond the stdout reader.
+    /// Serializes filesystem and remote checks outside the stdout reader.
     pub(super) remote_diagnostics: Option<remote_diagnostics::RemoteDiagnostics>,
     /// Unopened files with outstanding diagnostics. Only the host keeps their
     /// payloads. The engine needs the identities to withdraw invalidated results.

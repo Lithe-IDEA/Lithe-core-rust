@@ -652,7 +652,7 @@ pub fn client_apply_diagnostics(
 /// lowercases the drive letter. A raw map lookup therefore misses even though
 /// the document is open. Comparison preserves URI component boundaries and
 /// folds the Windows drive letter while keeping Unix paths case-sensitive.
-pub(super) fn open_document_for_server_uri<'a>(
+pub fn open_document_for_server_uri<'a>(
     documents: &'a std::collections::BTreeMap<String, LspClientDocument>,
     uri: &str,
 ) -> Option<&'a LspClientDocument> {

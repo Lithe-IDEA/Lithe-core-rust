@@ -1,4 +1,4 @@
-//! Serialize remote diagnostic validation without making the protocol reader wait for RPCs.
+//! Serialize diagnostic validation without making the protocol reader wait for file I/O or RPCs.
 
 use super::*;
 use lithe_protocol::cancellation;
@@ -10,17 +10,18 @@ const MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
 struct Publication {
     uri: String,
     version: Option<i64>,
-    message: String,
+    /// Host withdrawals carry only a workspace URI, never a wire payload.
+    message: Option<String>,
     edit_revision: u64,
 }
 
 impl Publication {
     fn bytes(&self) -> usize {
-        self.uri.len() + self.message.len()
+        self.uri.len() + self.message.as_ref().map_or(0, String::len)
     }
 }
 
-/// Protected by the session state lock, including cancellation at an ownership change.
+/// Protected by the session state lock, including cancellation at policy changes and stop.
 #[derive(Default)]
 pub(super) struct RemoteDiagnostics {
     pending: VecDeque<Publication>,
@@ -28,6 +29,7 @@ pub(super) struct RemoteDiagnostics {
     validating: Option<String>,
     policy_revision: Option<u64>,
     edit_revision: u64,
+    ownership_revision: u64,
     edited: BTreeMap<String, u64>,
 }
 
@@ -39,6 +41,7 @@ impl RemoteDiagnostics {
         value: &Value,
         message: String,
         policy_revision: Option<u64>,
+        coalesce: bool,
     ) -> bool {
         let params = &value["params"];
         let Some(uri) = params["uri"].as_str() else {
@@ -69,17 +72,17 @@ impl RemoteDiagnostics {
             message
         };
         let wake = self.pending.is_empty();
-        if let Some(index) = self
-            .pending
-            .iter()
-            .position(|item| item.uri == uri && item.version == version)
-        {
-            self.bytes -= self.pending.remove(index).unwrap().bytes();
+        if coalesce {
+            if let Some(index) = self.pending.iter().position(|item| {
+                item.message.is_some() && item.uri == uri && item.version == version
+            }) {
+                self.bytes -= self.pending.remove(index).unwrap().bytes();
+            }
         }
         let item = Publication {
             uri: uri.to_owned(),
             version,
-            message,
+            message: Some(message),
             edit_revision: self.edit_revision,
         };
         // Append replacements at their new position to preserve the wire
@@ -95,19 +98,39 @@ impl RemoteDiagnostics {
         wake
     }
 
+    /// Resolve an unfamiliar link on the session host, before later reports
+    /// can replace its target. Watcher bursts must not evict publications.
+    pub(super) fn enqueue_withdrawal(&mut self, uri: &str) -> bool {
+        if self.pending.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES
+            || self.bytes + uri.len() > MAX_PENDING_BYTES
+        {
+            lithe_diagnostics::core_events::note_dropped();
+            return false;
+        }
+        let wake = self.pending.is_empty();
+        self.bytes += uri.len();
+        self.pending.push_back(Publication {
+            uri: uri.to_owned(),
+            version: None,
+            message: None,
+            edit_revision: self.edit_revision,
+        });
+        wake
+    }
+
     fn pop(&mut self) -> Option<Publication> {
         let item = self.pending.pop_front()?;
         self.bytes -= item.bytes();
         Some(item)
     }
 
-    /// Typing must not discard the backlog for unrelated workspace files.
-    /// Track only buffers edited while reports were outstanding.
+    /// Track only buffers changed while reports were outstanding. Reopening
+    /// the same URI starts at version one again, but has a new revision here.
     pub(super) fn edited(&mut self, uri: &str) {
         if self.validating.is_none() && self.pending.is_empty() {
             return;
         }
-        if self.edited.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES {
+        if self.edited.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES && !self.edited.contains_key(uri) {
             *self = Self::default();
             return;
         }
@@ -115,14 +138,24 @@ impl RemoteDiagnostics {
         self.edited.insert(uri.to_owned(), self.edit_revision);
     }
 
-    /// An unresolved alias can still match an edited buffer via URI normalization.
+    /// Unresolved aliases may change owners on open, close or a watcher event.
+    /// A publication addressed to another open buffer keeps its owner.
+    pub(super) fn ownership_changed(&mut self) {
+        self.edit_revision += 1;
+        self.ownership_revision = self.edit_revision;
+    }
+
+    /// Whether a path lookup still describes the owners at publication time.
+    pub(super) fn paths_current(&self, revision: u64) -> bool {
+        revision >= self.ownership_revision
+    }
+
+    /// A known buffer only depends on its own edits and the session policy.
     pub(super) fn current(
         &self,
         revision: u64,
         policy_revision: Option<u64>,
         buffer: Option<&str>,
-        linked: &LinkedDocumentPaths,
-        resolved: bool,
     ) -> bool {
         if self.validating.is_none()
             || self.policy_revision != policy_revision
@@ -130,19 +163,9 @@ impl RemoteDiagnostics {
         {
             return false;
         }
-        if revision == self.edit_revision {
-            return true;
-        }
-        match buffer {
-            Some(uri) => self.edited.get(uri).is_none_or(|last| *last <= revision),
-            None => {
-                resolved
-                    && self
-                        .edited
-                        .iter()
-                        .all(|(uri, last)| *last <= revision || linked.contains_key(uri))
-            }
-        }
+        buffer
+            .and_then(|uri| self.edited.get(uri))
+            .is_none_or(|last| *last <= revision)
     }
 }
 
@@ -155,8 +178,7 @@ impl Drop for RemoteDiagnostics {
 }
 
 impl SessionState {
-    /// A queued URI can be a link to the changed file. Until validation has
-    /// resolved both sides, even different spellings can have the same owner.
+    /// A policy change invalidates every queued eligibility check.
     pub(super) fn invalidate_remote_diagnostics(&mut self) {
         if let Some(queue) = &mut self.remote_diagnostics {
             *queue = RemoteDiagnostics::default();
@@ -180,7 +202,7 @@ impl RuntimeSession {
         mut after_policy_check: impl FnMut() + Send + 'static,
     ) -> Result<(), CoreError> {
         let mut state = self.lock_state()?;
-        if ensure_not_terminal(state.lifecycle).is_err() || state.remote_diagnostics.is_some() {
+        if state.lifecycle != LspLifecycleState::Ready || state.remote_diagnostics.is_some() {
             return Ok(());
         }
         state.remote_diagnostics = Some(RemoteDiagnostics::default());
@@ -221,8 +243,11 @@ impl RuntimeSession {
                 let scope = cancellation::Scope::begin(Some(id.to_owned()), timeout);
                 return Some((item, scope));
             }
-            queue.validating = None;
-            queue.edited.clear();
+            if queue.validating.take().is_some() {
+                queue.edited.clear();
+                #[cfg(test)]
+                self.event_signal.notify_all();
+            }
             state = self
                 .event_signal
                 .wait(state)
@@ -235,12 +260,15 @@ impl RuntimeSession {
         item: Publication,
         after_policy_check: impl FnOnce(),
     ) -> Result<(), CoreError> {
-        let bytes = item.message.len();
+        let Some(message) = item.message else {
+            return self.withdraw_linked_diagnostics(&item.uri);
+        };
+        let bytes = message.len();
         let message = match &self.workspace_host {
             Some(host) => {
-                lithe_lsp_transport::remote_process::map_message(host, &item.message, false, None)?
+                lithe_lsp_transport::remote_process::map_message(host, &message, false, None)?
             }
-            None => item.message,
+            None => message,
         };
         let value = serde_json::from_str(&message).map_err(|error| {
             CoreError::new(
@@ -249,7 +277,23 @@ impl RuntimeSession {
             )
             .with_details(error.to_string())
         })?;
-        self.apply_diagnostics(&value, bytes, Some(item.edit_revision), after_policy_check)
+        self.apply_diagnostics(&value, bytes, item.edit_revision, after_policy_check)
+    }
+
+    /// Wait for both queued and in-flight work, including discarded reports.
+    #[cfg(test)]
+    pub(super) fn wait_for_diagnostics(&self) {
+        let busy = |state: &mut SessionState| {
+            state
+                .remote_diagnostics
+                .as_ref()
+                .is_some_and(|queue| queue.validating.is_some() || !queue.pending.is_empty())
+        };
+        let (mut state, _) = self
+            .event_signal
+            .wait_timeout_while(self.lock_state().unwrap(), Duration::from_secs(5), busy)
+            .unwrap();
+        assert!(!busy(&mut state), "diagnostic validation did not finish");
     }
 }
 
@@ -262,18 +306,23 @@ mod tests {
         let mut queue = RemoteDiagnostics::default();
         for n in 0..=MAX_WORKSPACE_DIAGNOSTIC_FILES {
             let value = json!({"params":{"uri":format!("file:///{n}"), "diagnostics":[]}});
-            queue.enqueue(&value, value.to_string(), None);
+            queue.enqueue(&value, value.to_string(), None, true);
         }
+        assert_eq!(queue.pending.len(), MAX_WORKSPACE_DIAGNOSTIC_FILES);
+        assert!(!queue.enqueue_withdrawal("file:///link"));
         assert_eq!(queue.pending.len(), MAX_WORKSPACE_DIAGNOSTIC_FILES);
         assert_eq!(queue.pop().unwrap().uri, "file:///1");
         for name in ["first", "second"] {
             let value = json!({"params":{
                 "uri":name, "diagnostics":[{"message":"x".repeat(MAX_PENDING_BYTES / 2)}]
             }});
-            queue.enqueue(&value, value.to_string(), None);
+            queue.enqueue(&value, value.to_string(), None, true);
         }
         assert!(queue.bytes <= MAX_PENDING_BYTES);
         assert_eq!(queue.pop().unwrap().uri, "second");
+        assert_eq!(queue.bytes, 0);
+        assert!(queue.enqueue_withdrawal("file:///link"));
+        assert!(queue.pop().unwrap().message.is_none());
         assert_eq!(queue.bytes, 0);
     }
 
@@ -283,15 +332,15 @@ mod tests {
         let mut value = json!({"params":{
             "uri":"file:///buffer", "version":2, "diagnostics":[{"message":"current"}]
         }});
-        queue.enqueue(&value, value.to_string(), None);
+        queue.enqueue(&value, value.to_string(), None, true);
         value["params"]["version"] = json!(1);
-        queue.enqueue(&value, value.to_string(), None);
+        queue.enqueue(&value, value.to_string(), None, true);
         value["params"]["diagnostics"][0]["message"] = json!("x".repeat(MAX_PENDING_BYTES));
-        queue.enqueue(&value, value.to_string(), None);
+        queue.enqueue(&value, value.to_string(), None, true);
         assert_eq!(queue.pop().unwrap().version, Some(2));
         let replacement = queue.pop().unwrap();
         assert_eq!(replacement.version, Some(1));
-        let message: Value = serde_json::from_str(&replacement.message).unwrap();
+        let message: Value = serde_json::from_str(&replacement.message.unwrap()).unwrap();
         assert_eq!(message["params"]["diagnostics"], json!([]));
         assert_eq!(queue.bytes, 0);
     }

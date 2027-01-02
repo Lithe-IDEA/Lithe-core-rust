@@ -68,27 +68,16 @@ impl RuntimeSession {
             // and prevents a watcher burst from causing redundant imports.
             normalized.insert(change.uri, change.kind);
         }
-        // The editor can save through a different local link from the one
-        // the server used. Never resolve every remote watcher path over RPC.
-        let mut aliases = BTreeMap::new();
-        if self.workspace_host.is_none() && !self.lock_state()?.workspace_diagnostics.is_empty() {
-            for uri in normalized.keys().chain(&excluded) {
-                if let Some(path) = resolved_file_of_uri(uri) {
-                    aliases.insert(uri, path);
-                }
-            }
-        }
         let outbound_order = self.lock_outbound_order()?;
         let message = {
             let mut state = self.lock_state()?;
             ensure_not_terminal(state.lifecycle)?;
             state.hover_cache.clear();
+            if let Some(queue) = &mut state.remote_diagnostics {
+                queue.ownership_changed();
+            }
             for uri in normalized.keys().chain(&excluded) {
-                self.withdraw_disk_diagnostics(
-                    &mut state,
-                    uri,
-                    aliases.get(uri).map(PathBuf::as_path),
-                );
+                self.withdraw_disk_diagnostics(&mut state, uri);
             }
             if normalized.is_empty() {
                 return Ok(());
@@ -123,14 +112,6 @@ impl RuntimeSession {
         }
         after_policy_check();
         let uri = request.uri;
-        // Resolve a new buffer once, outside the state lock. Existing buffers
-        // are edited on every keystroke and do not pay for filesystem access.
-        let taking_over = {
-            let state = self.lock_state()?;
-            !state.workspace_diagnostics.is_empty()
-                && !state.client.open_documents.contains_key(&uri)
-        };
-        let resolved = taking_over.then(|| resolved_file_of_uri(&uri)).flatten();
         let mut messages = Vec::new();
         let mut stale_cancellations = Vec::new();
         let document_version;
@@ -184,15 +165,15 @@ impl RuntimeSession {
                 };
                 state.client = response.state;
                 messages = response.messages;
-                let withdrawn = if opening {
-                    self.withdraw_disk_diagnostics(&mut state, &uri, resolved.as_deref())
-                } else {
-                    if let Some(queue) = &mut state.remote_diagnostics {
-                        queue.edited(&uri);
+                if let Some(queue) = &mut state.remote_diagnostics {
+                    if opening {
+                        queue.ownership_changed();
                     }
-                    false
-                };
-                if had_diagnostics && !withdrawn {
+                    queue.edited(&uri);
+                }
+                if opening {
+                    self.withdraw_disk_diagnostics(&mut state, &uri);
+                } else if had_diagnostics {
                     push_diagnostics_event(self, &mut state, &uri, None, Vec::new());
                 }
                 document_version = state
@@ -237,13 +218,12 @@ impl RuntimeSession {
         })
     }
 
-    /// The local reader holds the indexing lock. Remote validation takes it
-    /// only for the final commit, after all workspace RPCs have completed.
+    /// Only the final commit takes the indexing lock, after all file checks.
     pub(crate) fn apply_diagnostics(
         &self,
         message: &Value,
         bytes: usize,
-        edit_revision: Option<u64>,
+        edit_revision: u64,
         after_policy_check: impl FnOnce(),
     ) -> Result<(), CoreError> {
         let Some(uri) = message.pointer("/params/uri").and_then(Value::as_str) else {
@@ -259,8 +239,17 @@ impl RuntimeSession {
                 return Ok(());
             }
             let documents = &state.client.open_documents;
-            let open = documents.contains_key(uri);
-            let pending = if open {
+            // Two buffers can share a real file but have different versions.
+            // Use the client's URI comparison before considering links.
+            let open = lithe_lsp_client::open_document_for_server_uri(documents, uri)
+                .map(|document| document.uri.clone());
+            let Some(queue) = &state.remote_diagnostics else {
+                return Ok(());
+            };
+            if open.is_none() && !items.is_empty() && !queue.paths_current(edit_revision) {
+                return Ok(());
+            }
+            let pending = if open.is_some() {
                 Vec::new()
             } else {
                 documents
@@ -277,7 +266,7 @@ impl RuntimeSession {
                     || state.events.len() >= 2 * MAX_WORKSPACE_DIAGNOSTIC_FILES,
             )
         };
-        let target = if !open
+        let target = if open.is_none()
             && params["version"].is_null()
             && self.log_identity.role == SessionRole::LanguageServer
         {
@@ -295,11 +284,7 @@ impl RuntimeSession {
         // Only look up newly opened buffers. Resolve the publication once for
         // both directions of a symlink and reuse it for disk admission. No
         // filesystem operation here holds the state or outbound mutex.
-        let paths = pending
-            .into_iter()
-            .filter_map(|key| resolved_file_of_uri(&key).map(|path| (key, path)))
-            .collect::<Vec<_>>();
-        let published = (!open
+        let published = (open.is_none()
             && (has_buffers
                 || disk
                 || (target.is_some()
@@ -307,26 +292,40 @@ impl RuntimeSession {
                     && !self.lock_state()?.workspace_diagnostics.is_empty())))
         .then(|| resolved_file_of_uri(uri))
         .flatten();
-        let redirected = {
+        let redirected = if let Some(path) = published.as_deref() {
+            let paths = pending
+                .into_iter()
+                .filter_map(|key| resolved_file_of_uri(&key).map(|path| (key, path)))
+                .collect::<Vec<_>>();
             let mut state = self.lock_state()?;
-            if edit_revision.is_some() && lithe_protocol::cancellation::check().is_err() {
+            let Some(queue) = &state.remote_diagnostics else {
+                return Ok(());
+            };
+            if lithe_protocol::cancellation::check().is_err() {
                 return Ok(());
             }
-            let state = &mut *state;
-            state.linked_document_paths.extend(paths);
-            state
-                .linked_document_paths
-                .retain(|key, _| state.client.open_documents.contains_key(key));
-            published.as_deref().and_then(|path| {
-                matching_diagnostic_key(
+            if !queue.paths_current(edit_revision) {
+                if !items.is_empty() {
+                    return Ok(());
+                }
+                None
+            } else {
+                state.linked_document_paths.extend(paths);
+                let Ok(buffer) = matching_diagnostic_key(
                     &state.linked_document_paths,
                     path,
                     lithe_platform::Platform::HOST,
-                )
-            })
+                ) else {
+                    return Ok(());
+                };
+                buffer
+            }
+        } else {
+            None
         };
         let mut redirected_params;
-        let params = if let Some(buffer) = redirected.as_deref() {
+        let buffer = open.as_deref().or(redirected.as_deref());
+        let params = if let Some(buffer) = buffer.filter(|key| *key != uri) {
             redirected_params = params.clone();
             redirected_params["uri"] = json!(buffer);
             &redirected_params
@@ -357,30 +356,26 @@ impl RuntimeSession {
         let resolved = published
             .as_deref()
             .filter(|path| redirected.is_none() && disk && self.authorized_diagnostic_file(path));
-        if edit_revision.is_some() && lithe_protocol::cancellation::check().is_err() {
+        if lithe_protocol::cancellation::check().is_err() {
             return Ok(());
         }
-        let _indexing_order = edit_revision
-            .map(|_| self.lock_indexing_roots())
-            .transpose()?;
+        let _indexing_order = self.lock_indexing_roots()?;
         let mut state = self.lock_state()?;
-        if state.lifecycle != LspLifecycleState::Ready {
+        let Some(queue) = &state.remote_diagnostics else {
+            return Ok(());
+        };
+        if state.lifecycle != LspLifecycleState::Ready
+            || !queue.current(edit_revision, self.diagnostic_policy_revision(), buffer)
+        {
             return Ok(());
         }
-        if let Some(revision) = edit_revision {
-            let buffer = redirected.as_deref().or(open.then_some(uri));
-            let Some(queue) = &state.remote_diagnostics else {
-                return Ok(());
-            };
-            if !queue.current(
-                revision,
-                self.diagnostic_policy_revision(),
-                buffer,
-                &state.linked_document_paths,
-                published.is_some(),
-            ) {
-                return Ok(());
+        if open.is_none() && !queue.paths_current(edit_revision) {
+            // This worker is the only disk publisher. A queued withdrawal can
+            // still clear an earlier disk key, but must never enter a new buffer.
+            if items.is_empty() && target.is_some() {
+                self.clear_disk_diagnostics(&mut state, key, published.as_deref());
             }
+            return Ok(());
         }
         if redirected.is_none() && target.is_some() {
             if oversized {
@@ -435,16 +430,40 @@ impl RuntimeSession {
 
     /// The watcher and didOpen retain their original wire URIs. The withdrawal
     /// must use the exact key the host saw in the earlier disk publication.
-    fn withdraw_disk_diagnostics(
-        &self,
-        state: &mut SessionState,
-        uri: &str,
-        resolved: Option<&Path>,
-    ) -> bool {
-        // A watcher or didOpen can also invalidate a report still in flight,
-        // even when the host has no disk diagnostics to withdraw yet.
-        state.invalidate_remote_diagnostics();
-        self.clear_disk_diagnostics(state, uri, resolved)
+    fn withdraw_disk_diagnostics(&self, state: &mut SessionState, uri: &str) {
+        // Known spellings withdraw immediately. Resolve a new link only on
+        // the worker that owns the session host, never in a placeholder tree.
+        if self.clear_disk_diagnostics(state, uri, None)
+            || state.workspace_diagnostics.is_empty()
+            || self.workspace_diagnostic_target(uri).is_none()
+        {
+            return;
+        }
+        if state
+            .remote_diagnostics
+            .as_mut()
+            .is_some_and(|queue| queue.enqueue_withdrawal(uri))
+        {
+            self.event_signal.notify_all();
+        }
+    }
+
+    /// Resolve a host URI on the worker before any later disk report can replace it.
+    pub(super) fn withdraw_linked_diagnostics(&self, uri: &str) -> Result<(), CoreError> {
+        if self.lock_state()?.workspace_diagnostics.is_empty() {
+            return Ok(());
+        }
+        let Some(path) = resolved_file_of_uri(uri) else {
+            return Ok(());
+        };
+        let _indexing_order = self.lock_indexing_roots()?;
+        let mut state = self.lock_state()?;
+        if state.lifecycle == LspLifecycleState::Ready
+            && lithe_protocol::cancellation::check().is_ok()
+        {
+            self.clear_disk_diagnostics(&mut state, uri, Some(&path));
+        }
+        Ok(())
     }
 
     fn clear_disk_diagnostics(
@@ -521,7 +540,7 @@ impl RuntimeSession {
             return false;
         }
         if self.workspace_host.is_none() {
-            // A local open on a FIFO could block the message reader.
+            // A local open on a FIFO could block the validation worker.
             return lithe_workspace::fs::is_file(resolved).unwrap_or(false)
                 && lithe_workspace::fs::File::open(resolved).is_ok();
         }
@@ -546,7 +565,10 @@ impl RuntimeSession {
                 ));
             };
             state.hover_cache.clear();
-            state.invalidate_remote_diagnostics();
+            if let Some(queue) = &mut state.remote_diagnostics {
+                queue.ownership_changed();
+                queue.edited(uri);
+            }
             state.linked_document_paths.remove(uri);
             cleared = state.client.diagnostics.contains_key(uri);
             if document.version == 0 {
@@ -638,15 +660,20 @@ pub(crate) struct DiskDiagnosticFile {
 /// publication can refer to an alias, even if the buffer has a real path.
 pub(crate) type LinkedDocumentPaths = BTreeMap<String, PathBuf>;
 
+/// A second match makes both buffer routing and disk admission unsafe.
 pub(crate) fn matching_diagnostic_key(
     paths: &LinkedDocumentPaths,
     target: &Path,
     platform: lithe_platform::Platform,
-) -> Option<String> {
-    paths
+) -> Result<Option<String>, ()> {
+    let mut matches = paths
         .iter()
-        .find(|(_, path)| same_diagnostic_file(path, target, platform))
-        .map(|(key, _)| key.clone())
+        .filter(|(_, path)| same_diagnostic_file(path, target, platform));
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(());
+    }
+    Ok(first.map(|(key, _)| key.clone()))
 }
 
 /// Preserve the reported suffix, including Unicode case, when comparing

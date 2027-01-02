@@ -1473,6 +1473,7 @@ fn assert_policy_withdrawal_serializes_with_checked_commit(diagnostics: bool) {
         .expect("policy update did not finish");
     syncing.join().unwrap().unwrap();
     updating.join().unwrap().unwrap();
+    session.wait_for_diagnostics();
     assert!(!harness.snapshot().open_documents.contains_key(&uri));
     assert!(!session
         .lock_state()
@@ -1923,6 +1924,7 @@ fn indexing_change_withdraws_open_working_copies_and_rejects_sync() {
     session.handle_server_message(json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics", "params":{
         "uri":uri,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":1,"message":"late"}]
     }}).to_string()).unwrap();
+    session.wait_for_diagnostics();
     assert!(!session
         .lock_state()
         .unwrap()
@@ -1942,7 +1944,12 @@ fn indexing_change_withdraws_open_working_copies_and_rejects_sync() {
     .unwrap();
 }
 
-fn publish_diagnostics(session: &RuntimeSession, uri: &str, version: Value, message: &str) {
+fn publish_diagnostics(session: &Arc<RuntimeSession>, uri: &str, version: Value, message: &str) {
+    queue_diagnostics(session, uri, version, message);
+    session.wait_for_diagnostics();
+}
+
+fn queue_diagnostics(session: &Arc<RuntimeSession>, uri: &str, version: Value, message: &str) {
     let mut diagnostics = Vec::new();
     if !message.is_empty() {
         diagnostics.push(json!({
@@ -2110,6 +2117,92 @@ fn workspace_diagnostics_do_not_follow_encoded_path_separators() {
 
 #[cfg(unix)]
 #[test]
+fn workspace_diagnostics_prefer_the_encoded_buffer_over_a_shared_real_path() {
+    let workspace = TemporaryWorkspace::recursive("diagnostic-two-buffers");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness.server.complete_initialize(ready_capabilities());
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let uri = |name: &str| {
+        url::Url::from_file_path(workspace.root.join(name))
+            .unwrap()
+            .to_string()
+    };
+    std::fs::write(workspace.root.join("a.go"), "disk").unwrap();
+    for name in ["z.go", "third.go"] {
+        std::os::unix::fs::symlink("a.go", workspace.root.join(name)).unwrap();
+    }
+    let real = uri("a.go");
+    let link = uri("z.go");
+    let encoded = link.replace("z.go", "%7A.go");
+    harness.sync(&real, "original");
+    harness.sync(&link, "first");
+    harness.sync(&link, "second");
+    publish_diagnostics(&session, &real, json!(1), "original");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(real.clone(), vec!["original".to_owned()])]
+    );
+    publish_diagnostics(&session, &encoded, json!(1), "stale");
+    assert!(diagnostic_events(&session).is_empty());
+    publish_diagnostics(&session, &encoded, json!(2), "current");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(link.clone(), vec!["current".to_owned()])]
+    );
+    publish_diagnostics(&session, &uri("third.go"), Value::Null, "ambiguous");
+    assert!(diagnostic_events(&session).is_empty());
+    {
+        let state = session.lock_state().unwrap();
+        assert_eq!(state.client.diagnostics[&real][0].message, "original");
+        assert_eq!(state.client.diagnostics[&link][0].message, "current");
+        assert!(state.workspace_diagnostics.is_empty());
+    }
+    session.stop().unwrap();
+    harness.server.exit(Some(0));
+    harness.await_state(LspLifecycleState::Stopped);
+    harness.engine.destroy(&session.id).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_diagnostics_withdraw_through_a_previously_unseen_watcher_link() {
+    let workspace = TemporaryWorkspace::recursive("diagnostic-new-link");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness.server.complete_initialize(ready_capabilities());
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let (waiting, release) = hold_remote_diagnostic(&session, 1);
+    let file = workspace.root.join("reactor/module-a/nested/main.go");
+    let uri = url::Url::from_file_path(&file).unwrap().to_string();
+    publish_diagnostics(&session, &uri, Value::Null, "disk");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(uri.clone(), vec!["disk".to_owned()])]
+    );
+    let link = workspace.root.join("new.go");
+    std::os::unix::fs::symlink(file, &link).unwrap();
+    queue_diagnostics(&session, "untitled:barrier", Value::Null, "ignored");
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    session
+        .workspace_files_changed(vec![WorkspaceFileChange {
+            uri: url::Url::from_file_path(link).unwrap().to_string(),
+            kind: WorkspaceFileChangeKind::Changed,
+        }])
+        .unwrap();
+    // The request only queues the lookup. The host-bound worker resolves it.
+    assert!(diagnostic_events(&session).is_empty());
+    release.send(()).unwrap();
+    session.wait_for_diagnostics();
+    assert_eq!(diagnostic_events(&session), vec![(uri, vec![])]);
+    session.stop().unwrap();
+    harness.server.exit(Some(0));
+    harness.await_state(LspLifecycleState::Stopped);
+    harness.engine.destroy(&session.id).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn workspace_diagnostics_transfer_to_a_linked_buffer() {
     let workspace = TemporaryWorkspace::recursive("diagnostic-linked-buffer");
     let mut harness = Harness::start(|request| workspace.configure(request));
@@ -2127,6 +2220,7 @@ fn workspace_diagnostics_transfer_to_a_linked_buffer() {
         vec![(uri.clone(), vec!["disk".to_owned()])]
     );
     harness.sync(&linked, "package main");
+    session.wait_for_diagnostics();
     assert_eq!(diagnostic_events(&session), vec![(uri.clone(), vec![])]);
     publish_diagnostics(&session, &uri, json!(1), "buffer");
     assert_eq!(
@@ -2228,7 +2322,9 @@ fn workspace_diagnostics_keep_file_identity_before_remote_mapping() {
         assert!(diagnostic_relative_path(Path::new("Work/RepoExtra/a"), root, platform).is_none());
         let files = BTreeMap::from([("original".to_owned(), root.join("somedir/main.go"))]);
         assert_eq!(
-            matching_diagnostic_key(&files, &path, platform).as_deref(),
+            matching_diagnostic_key(&files, &path, platform)
+                .unwrap()
+                .as_deref(),
             platform.is_windows().then_some("original")
         );
         assert!(has_encoded_separator(
@@ -8562,16 +8658,21 @@ fn session_stop_destroy_contract_matches_shared_fixture() {
     }
 }
 
-/// Hold the first publication between the policy lookup and file validation.
+/// Hold a publication between the policy lookup and file validation.
 /// The scripted server still uses the real frame reader and response reducer.
 fn hold_remote_diagnostic(
     session: &Arc<RuntimeSession>,
+    mut skip: usize,
 ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (entered, waiting) = std::sync::mpsc::channel();
     let (release, resume) = std::sync::mpsc::channel();
     let mut first = Some(entered);
     session
         .start_remote_diagnostics(move || {
+            if skip > 0 {
+                skip -= 1;
+                return;
+            }
             if let Some(entered) = first.take() {
                 entered.send(()).unwrap();
                 resume.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -8590,7 +8691,7 @@ fn remote_diagnostics_backlog_does_not_delay_a_workspace_symbol_response() {
         .complete_initialize(json!({"workspaceSymbolProvider":true}));
     harness.await_state(LspLifecycleState::Ready);
     let session = harness.session();
-    let (waiting, release) = hold_remote_diagnostic(&session);
+    let (waiting, release) = hold_remote_diagnostic(&session, 0);
     let uri = |name: &str| {
         let path = workspace.root.join(name);
         std::fs::write(&path, "x").unwrap();
@@ -8660,6 +8761,55 @@ fn remote_diagnostics_backlog_does_not_delay_a_workspace_symbol_response() {
 }
 
 #[test]
+fn remote_diagnostics_open_preserves_unrelated_queued_withdrawals() {
+    let workspace = TemporaryWorkspace::recursive("diagnostic-withdrawals");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness.server.complete_initialize(ready_capabilities());
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let disk = url::Url::from_file_path(workspace.root.join("reactor/module-a/nested/main.go"))
+        .unwrap()
+        .to_string();
+    let a = "file:///workspace/a.go";
+    let b = "file:///workspace/b.go";
+    let x = "file:///workspace/x.go";
+    harness.sync(a, "a");
+    harness.sync(x, "x");
+    let (waiting, release) = hold_remote_diagnostic(&session, 2);
+    publish_diagnostics(&session, a, json!(1), "visible");
+    publish_diagnostics(&session, &disk, Value::Null, "disk");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![
+            (a.to_owned(), vec!["visible".to_owned()]),
+            (disk.clone(), vec!["disk".to_owned()])
+        ]
+    );
+    queue_diagnostics(&session, x, json!(1), "in flight");
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    queue_diagnostics(&session, a, json!(1), "");
+    queue_diagnostics(&session, &disk, Value::Null, "");
+    harness.sync(b, "b");
+    queue_diagnostics(&session, b, json!(1), "last");
+    release.send(()).unwrap();
+    session.wait_for_diagnostics();
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![
+            (x.to_owned(), vec!["in flight".to_owned()]),
+            (a.to_owned(), vec![]),
+            (disk, vec![]),
+            (b.to_owned(), vec!["last".to_owned()])
+        ]
+    );
+    assert!(session.lock_state().unwrap().client.diagnostics[a].is_empty());
+    session.stop().unwrap();
+    harness.server.exit(Some(0));
+    harness.await_state(LspLifecycleState::Stopped);
+    harness.engine.destroy(&session.id).unwrap();
+}
+
+#[test]
 fn remote_diagnostics_recheck_ownership_after_queueing_and_during_validation() {
     for change in [
         "open",
@@ -8687,19 +8837,21 @@ fn remote_diagnostics_recheck_ownership_after_queueing_and_during_validation() {
         if matches!(change, "edit" | "close" | "reopen") {
             harness.sync(&uri, "original");
         }
-        let (waiting, release) = hold_remote_diagnostic(&session);
+        let (waiting, release) = hold_remote_diagnostic(&session, 0);
         let version = if change == "reopen" {
             json!(1)
         } else {
             Value::Null
         };
-        publish_diagnostics(&session, &uri, version.clone(), "in flight");
+        queue_diagnostics(&session, &uri, version.clone(), "in flight");
         waiting.recv_timeout(Duration::from_secs(5)).unwrap();
         // A different wire spelling prevents coalescing the two reports.
         let alias = uri.replace("main.go", "%6dain.go");
-        publish_diagnostics(&session, &alias, version, "waiting");
-        if change == "edit" {
-            publish_diagnostics(&session, &other, json!(1), "unrelated");
+        queue_diagnostics(&session, &alias, version, "waiting");
+        let policy_change = matches!(change, "policy" | "pending policy");
+        if !policy_change {
+            let encoded = other.replace("other.go", "%6Fther.go");
+            queue_diagnostics(&session, &encoded, json!(1), "unrelated");
         }
         match change {
             "open" | "edit" => harness.sync(&uri, "new text"),
@@ -8728,20 +8880,14 @@ fn remote_diagnostics_recheck_ownership_after_queueing_and_during_validation() {
             }
             _ => unreachable!(),
         }
-        if change != "edit" {
-            publish_diagnostics(&session, &other, json!(1), "fresh");
+        if policy_change {
+            queue_diagnostics(&session, &other, json!(1), "fresh");
         }
         release.send(()).unwrap();
         let fresh = harness
             .await_event(|event| event.kind == "diagnostics" && event.uri.as_ref() == Some(&other));
-        assert_eq!(
-            fresh.diagnostics.as_ref().unwrap()[0].message,
-            if change == "edit" {
-                "unrelated"
-            } else {
-                "fresh"
-            }
-        );
+        let expected = if policy_change { "fresh" } else { "unrelated" };
+        assert_eq!(fresh.diagnostics.as_ref().unwrap()[0].message, expected);
         assert!(
             !harness
                 .events
@@ -8773,9 +8919,9 @@ fn remote_diagnostics_stop_cancels_validation_and_discards_the_backlog() {
                 .unwrap();
         })
         .unwrap();
-    publish_diagnostics(&session, "untitled:first", Value::Null, "active");
+    queue_diagnostics(&session, "untitled:first", Value::Null, "active");
     assert!(!waiting.recv_timeout(Duration::from_secs(5)).unwrap());
-    publish_diagnostics(&session, "untitled:second", Value::Null, "queued");
+    queue_diagnostics(&session, "untitled:second", Value::Null, "queued");
     session.stop().unwrap();
     release.send(()).unwrap();
     assert!(waiting.recv_timeout(Duration::from_secs(5)).unwrap());
