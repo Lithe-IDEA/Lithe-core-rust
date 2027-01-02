@@ -228,25 +228,35 @@ impl RuntimeSession {
         let Some(uri) = message.pointer("/params/uri").and_then(Value::as_str) else {
             return Ok(());
         };
-        let (redirected, open) = {
-            let mut state = self.lock_state()?;
-            if state.lifecycle != LspLifecycleState::Ready {
-                return Ok(());
-            }
-            let state = &mut *state;
-            let redirected = diagnostics_addressed_to_open_document(
-                &state.client.open_documents,
-                &mut state.linked_document_paths,
-                message,
-            );
-            (redirected, state.client.open_documents.contains_key(uri))
-        };
-        let params = &redirected.as_ref().unwrap_or(message)["params"];
+        let params = &message["params"];
         let Some(items) = params["diagnostics"].as_array() else {
             return Ok(());
         };
+        let (open, pending, has_buffers, full) = {
+            let state = self.lock_state()?;
+            if state.lifecycle != LspLifecycleState::Ready {
+                return Ok(());
+            }
+            let documents = &state.client.open_documents;
+            let open = documents.contains_key(uri);
+            let pending = if open {
+                Vec::new()
+            } else {
+                documents
+                    .keys()
+                    .filter(|key| !state.linked_document_paths.contains_key(*key))
+                    .cloned()
+                    .collect()
+            };
+            (
+                open,
+                pending,
+                !documents.is_empty(),
+                state.workspace_diagnostics.len() >= MAX_WORKSPACE_DIAGNOSTIC_FILES
+                    || state.events.len() >= 2 * MAX_WORKSPACE_DIAGNOSTIC_FILES,
+            )
+        };
         let target = if !open
-            && redirected.is_none()
             && params["version"].is_null()
             && self.log_identity.role == SessionRole::LanguageServer
         {
@@ -260,23 +270,80 @@ impl RuntimeSession {
         after_policy_check();
         let oversized =
             bytes > MAX_WORKSPACE_DIAGNOSTIC_BYTES || items.len() > MAX_DIAGNOSTICS_PER_FILE;
-        if oversized && target.is_some() {
-            lithe_diagnostics::core_events::note_dropped();
-        }
-        let resolved = target
-            .as_ref()
-            .filter(|_| !excluded && !oversized && !items.is_empty())
-            .and_then(|(_, path)| self.authorized_diagnostic_file(path));
+        let admit = !full || {
+            let state = self.lock_state()?;
+            state.workspace_diagnostics.contains_key(key)
+                || target.as_ref().is_some_and(|(_, path)| {
+                    matching_diagnostic_key(
+                        &state.workspace_diagnostics,
+                        path,
+                        lithe_platform::Platform::HOST,
+                    )
+                    .is_some()
+                })
+        };
+        let disk = target.is_some() && !excluded && !oversized && !items.is_empty() && admit;
+        // Only look up newly opened buffers. Resolve the publication once for
+        // both directions of a symlink and reuse it for disk admission. No
+        // filesystem operation here holds the state or outbound mutex.
+        let paths = pending
+            .into_iter()
+            .filter_map(|key| resolved_file_of_uri(&key).map(|path| (key, path)))
+            .collect::<Vec<_>>();
+        let published = (!open
+            && (has_buffers
+                || disk
+                || (target.is_some()
+                    && items.is_empty()
+                    && !self.lock_state()?.workspace_diagnostics.is_empty())))
+        .then(|| resolved_file_of_uri(uri))
+        .flatten();
+        let redirected = {
+            let mut state = self.lock_state()?;
+            let state = &mut *state;
+            state.linked_document_paths.extend(paths);
+            state
+                .linked_document_paths
+                .retain(|key, _| state.client.open_documents.contains_key(key));
+            published.as_deref().and_then(|path| {
+                matching_diagnostic_key(
+                    &state.linked_document_paths,
+                    path,
+                    lithe_platform::Platform::HOST,
+                )
+            })
+        };
+        let mut redirected_params;
+        let params = if let Some(buffer) = redirected.as_deref() {
+            redirected_params = params.clone();
+            redirected_params["uri"] = json!(buffer);
+            &redirected_params
+        } else {
+            params
+        };
+        let resolved = published
+            .as_deref()
+            .filter(|path| redirected.is_none() && disk && self.authorized_diagnostic_file(path));
         let mut state = self.lock_state()?;
         if state.lifecycle != LspLifecycleState::Ready {
             return Ok(());
         }
-        // Deleted or inaccessible files may only withdraw their previous result.
-        if resolved.is_none()
-            && target.is_some()
-            && self.withdraw_disk_diagnostics(&mut state, key, None)
-        {
-            return Ok(());
+        let mut owner = None;
+        if redirected.is_none() && target.is_some() {
+            if oversized || (!admit && !items.is_empty()) {
+                lithe_diagnostics::core_events::note_dropped();
+            }
+            if let Some(path) = &resolved {
+                // Keep the URI already sent to the host when the server
+                // changes spelling. Repeated publications replace one row.
+                owner = matching_diagnostic_key(
+                    &state.workspace_diagnostics,
+                    path,
+                    lithe_platform::Platform::HOST,
+                );
+            } else if self.withdraw_disk_diagnostics(&mut state, key, published.as_deref()) {
+                return Ok(());
+            }
         }
         if excluded {
             return Ok(());
@@ -284,7 +351,7 @@ impl RuntimeSession {
         let Some(event) = lithe_lsp_client::client_apply_diagnostics(
             &mut state.client,
             params,
-            resolved.as_ref().map(|_| key),
+            resolved.as_ref().map(|_| owner.as_deref().unwrap_or(key)),
         )?
         else {
             return Ok(());
@@ -306,7 +373,9 @@ impl RuntimeSession {
                     lithe_diagnostics::core_events::note_dropped();
                     return Ok(());
                 }
-                state.workspace_diagnostics.insert(uri.clone(), path);
+                state
+                    .workspace_diagnostics
+                    .insert(uri.clone(), path.to_owned());
             }
         }
         push_diagnostics_event(self, &mut state, &uri, event.version, diagnostics);
@@ -335,22 +404,19 @@ impl RuntimeSession {
         // A linked buffer can own a different URI from a previous disk
         // report. Remember its real target at publication time, even if it
         // was deleted before the watcher or the buffer took ownership.
-        if resolved.is_some() || platform.is_windows() {
-            state.workspace_diagnostics.retain(|published, real| {
-                if resolved.is_some_and(|p| same_diagnostic_file(real, p, platform))
-                    || (platform.is_windows()
-                        && (same_diagnostic_file(real, &path, platform)
-                            || lithe_document_uri::native_path_for_uri(published, platform)
-                                .is_some_and(|file| {
-                                    same_diagnostic_file(Path::new(&file), &path, platform)
-                                })))
-                {
-                    removed.push(published.clone());
-                    return false;
-                }
-                true
-            });
-        }
+        state.workspace_diagnostics.retain(|published, real| {
+            if resolved.is_some_and(|p| same_diagnostic_file(real, p, platform))
+                || same_diagnostic_file(real, &path, platform)
+                || (platform.is_windows()
+                    && lithe_document_uri::native_path_for_uri(published, platform).is_some_and(
+                        |file| same_diagnostic_file(Path::new(&file), &path, platform),
+                    ))
+            {
+                removed.push(published.clone());
+                return false;
+            }
+            true
+        });
         for original in &removed {
             push_diagnostics_event(self, state, original, None, Vec::new());
         }
@@ -368,10 +434,8 @@ impl RuntimeSession {
         let root = Path::new(&root);
         let path = PathBuf::from(lithe_document_uri::native_path_for_uri(uri, platform)?);
         let resolved_root = self.workspace_root.as_ref()?;
-        let relative = path
-            .strip_prefix(root)
-            .or_else(|_| path.strip_prefix(resolved_root))
-            .ok()?;
+        let relative = diagnostic_relative_path(&path, root, platform)
+            .or_else(|| diagnostic_relative_path(&path, resolved_root, platform))?;
         if relative
             .components()
             .any(|c| c == std::path::Component::ParentDir)
@@ -382,23 +446,26 @@ impl RuntimeSession {
         let key = lithe_document_uri::DocumentPathPlatform::Auto
             .document_uri(path.to_str()?)
             .ok()?;
-        Some((key, path))
+        Some((key, resolved_root.join(relative)))
     }
 
-    fn authorized_diagnostic_file(&self, path: &Path) -> Option<PathBuf> {
-        let resolved = lithe_workspace::fs::canonicalize(path).ok()?;
-        if !resolved.starts_with(self.workspace_root.as_ref()?)
-            || !lithe_workspace::fs::is_file(&resolved).ok()?
-        {
-            return None;
+    fn authorized_diagnostic_file(&self, resolved: &Path) -> bool {
+        let Some(root) = self.workspace_root.as_ref() else {
+            return false;
+        };
+        if diagnostic_relative_path(resolved, root, lithe_platform::Platform::HOST).is_none() {
+            return false;
         }
-        let mut file = lithe_workspace::fs::File::open(&resolved).ok()?;
-        // Remote open checks metadata, the first read checks access. An
-        // empty file is still readable and may have diagnostics.
-        if self.workspace_host.is_some() {
-            let _ = file.read(&mut [0_u8; 1]).ok()?;
+        if self.workspace_host.is_none() {
+            // A local open on a FIFO could block the message reader.
+            return lithe_workspace::fs::is_file(resolved).unwrap_or(false)
+                && lithe_workspace::fs::File::open(resolved).is_ok();
         }
-        Some(resolved)
+        // Remote open checks regular-file metadata. A one-byte read verifies
+        // actual access, including a successful EOF for an empty file.
+        lithe_workspace::fs::File::open(resolved)
+            .and_then(|mut file| file.read(&mut [0_u8; 1]))
+            .is_ok()
     }
 
     pub(crate) fn close_document(&self, uri: &str) -> Result<(), CoreError> {
@@ -415,6 +482,7 @@ impl RuntimeSession {
                 ));
             };
             state.hover_cache.clear();
+            state.linked_document_paths.remove(uri);
             cleared = state.client.diagnostics.contains_key(uri);
             if document.version == 0 {
                 state.client.open_documents.remove(uri);
@@ -493,82 +561,38 @@ fn resolved_file_of_uri(uri: &str) -> Option<PathBuf> {
     lithe_workspace::fs::canonicalize(path).ok()
 }
 
-/// Which open documents the host reached through a symbolic link.
-///
-/// Only such a document can be the target of a diagnostics rewrite, so the
-/// rest are remembered as examined and never resolved again while open.
-#[derive(Default)]
-pub(crate) struct LinkedDocumentPaths {
-    /// Open documents whose file has already been resolved.
-    pub(crate) examined: BTreeSet<String>,
-    /// Resolved file of each examined document that differs from its own
-    /// path, keyed by the document's URI.
-    pub(crate) resolved: BTreeMap<String, PathBuf>,
-}
+/// Remember both linked and ordinary open files. Either side of a server
+/// publication can refer to an alias, even if the buffer has a real path.
+pub(crate) type LinkedDocumentPaths = BTreeMap<String, PathBuf>;
 
-impl LinkedDocumentPaths {
-    /// Drops closed documents and resolves each newly opened one once.
-    fn refresh(&mut self, open_documents: &BTreeMap<String, LspClientDocument>) {
-        self.examined.retain(|uri| open_documents.contains_key(uri));
-        self.resolved
-            .retain(|uri, _| open_documents.contains_key(uri));
-        for uri in open_documents.keys() {
-            if self.examined.contains(uri) {
-                continue;
-            }
-            let Some(resolved) = resolved_file_of_uri(uri) else {
-                // Not on disk yet (an unsaved document); look again next time.
-                continue;
-            };
-            self.examined.insert(uri.clone());
-            let own = url::Url::parse(uri)
-                .ok()
-                .and_then(|url| url.to_file_path().ok());
-            if own.as_ref() != Some(&resolved) {
-                self.resolved.insert(uri.clone(), resolved);
-            }
-        }
-    }
-}
-
-/// Re-addresses published diagnostics to the open document they describe.
-///
-/// A server reports a file at its resolved location while the host may have
-/// opened it through a symbolic link (a server may answer `/private/tmp/...`
-/// for a document opened as `/tmp/...` on macOS). The client reducer matches URIs
-/// textually and would drop such diagnostics, so when no open document carries
-/// the published URI this returns the message rewritten to the URI of the open
-/// document that resolves to the same file. Returns `None` when the message
-/// needs no change.
-///
-/// Servers publish for many files that are not open, so this runs on a hot
-/// path. Only documents opened through a link can be rewrite targets, and
-/// `linked` remembers those, which makes the common case free of file-system
-/// calls and the linked case a single `canonicalize` of the published file.
-pub(crate) fn diagnostics_addressed_to_open_document(
-    open_documents: &BTreeMap<String, LspClientDocument>,
-    linked: &mut LinkedDocumentPaths,
-    message: &Value,
-) -> Option<Value> {
-    let published = message.get("params")?.get("uri")?.as_str()?;
-    if open_documents.contains_key(published) {
-        return None;
-    }
-    linked.refresh(open_documents);
-    if linked.resolved.is_empty() {
-        return None;
-    }
-    let target = resolved_file_of_uri(published)?;
-    let document_uri = linked
-        .resolved
+pub(crate) fn matching_diagnostic_key(
+    paths: &LinkedDocumentPaths,
+    target: &Path,
+    platform: lithe_platform::Platform,
+) -> Option<String> {
+    paths
         .iter()
-        .find(|(_, resolved)| {
-            same_diagnostic_file(resolved, &target, lithe_platform::Platform::HOST)
-        })
-        .map(|(uri, _)| uri.clone())?;
-    let mut message = message.clone();
-    message["params"]["uri"] = Value::String(document_uri);
-    Some(message)
+        .find(|(_, path)| same_diagnostic_file(path, target, platform))
+        .map(|(key, _)| key.clone())
+}
+
+/// Preserve the reported suffix, including Unicode case, when comparing
+/// differently cased Windows roots or a canonical verbatim prefix.
+pub(crate) fn diagnostic_relative_path<'a>(
+    path: &'a Path,
+    root: &Path,
+    platform: lithe_platform::Platform,
+) -> Option<&'a Path> {
+    if let Ok(relative) = path.strip_prefix(root) {
+        return Some(relative);
+    }
+    if !platform.is_windows() {
+        return None;
+    }
+    let prefix = path
+        .ancestors()
+        .find(|part| same_diagnostic_file(part, root, platform))?;
+    path.strip_prefix(prefix).ok()
 }
 
 fn cancel_stale_document_requests_locked(

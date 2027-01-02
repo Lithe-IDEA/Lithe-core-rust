@@ -81,6 +81,9 @@ impl RuntimeSession {
         };
         let method = value.get("method").and_then(Value::as_str);
         if method == Some("textDocument/publishDiagnostics") {
+            // The indexing lock still orders publications with document sync.
+            // Leave cancellation and other outgoing requests free during I/O.
+            drop(outbound_order);
             return self.apply_diagnostics(&value, message.len(), after_policy_check);
         }
         after_policy_check();

@@ -2142,10 +2142,80 @@ fn workspace_diagnostics_transfer_to_a_linked_buffer() {
         .is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn workspace_diagnostics_follow_real_file_behind_a_published_link() {
+    let workspace = TemporaryWorkspace::recursive("diagnostic-link-publication");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness.server.complete_initialize(ready_capabilities());
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let real = workspace.root.join("reactor/module-a/nested/main.go");
+    let link = workspace.root.join("link.go");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let uri = url::Url::from_file_path(&real).unwrap().to_string();
+    let linked = url::Url::from_file_path(link).unwrap().to_string();
+    publish_diagnostics(&session, &uri, Value::Null, "first");
+    publish_diagnostics(&session, &linked, Value::Null, "alias");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(uri.clone(), vec!["alias".to_owned()])]
+    );
+    publish_diagnostics(&session, &linked, Value::Null, "");
+    assert_eq!(diagnostic_events(&session), vec![(uri.clone(), vec![])]);
+    harness.sync(&uri, "package main");
+    publish_diagnostics(&session, &linked, Value::Null, "buffer");
+    assert_eq!(
+        diagnostic_events(&session),
+        vec![(uri.clone(), vec!["buffer".to_owned()])]
+    );
+    harness.sync(&uri, "package test");
+    assert_eq!(diagnostic_events(&session), vec![(uri.clone(), vec![])]);
+    publish_diagnostics(&session, &linked, json!(1), "old");
+    assert!(diagnostic_events(&session).is_empty());
+    session.close_document(&uri).unwrap();
+    for kind in [
+        WorkspaceFileChangeKind::Changed,
+        WorkspaceFileChangeKind::Deleted,
+    ] {
+        publish_diagnostics(&session, &linked, Value::Null, "disk");
+        assert_eq!(
+            diagnostic_events(&session),
+            vec![(linked.clone(), vec!["disk".to_owned()])]
+        );
+        if matches!(kind, WorkspaceFileChangeKind::Deleted) {
+            std::fs::remove_file(&real).unwrap();
+        }
+        let change = WorkspaceFileChange {
+            uri: uri.clone(),
+            kind,
+        };
+        session
+            .workspace_files_changed(vec![change.clone()])
+            .unwrap();
+        assert_eq!(diagnostic_events(&session), vec![(linked.clone(), vec![])]);
+        session.workspace_files_changed(vec![change]).unwrap();
+        assert!(diagnostic_events(&session).is_empty());
+    }
+}
+
 #[test]
 fn workspace_diagnostics_keep_file_identity_before_remote_mapping() {
     use lithe_platform::Platform;
     for platform in Platform::ALL {
+        let name = "SomeDir/Main.go";
+        let root = Path::new("Work/Repo");
+        let path = Path::new("work/repo").join(name);
+        assert_eq!(
+            diagnostic_relative_path(&path, root, platform),
+            platform.is_windows().then_some(Path::new(name))
+        );
+        assert!(diagnostic_relative_path(Path::new("Work/RepoExtra/a"), root, platform).is_none());
+        let files = BTreeMap::from([("original".to_owned(), root.join("somedir/main.go"))]);
+        assert_eq!(
+            matching_diagnostic_key(&files, &path, platform).as_deref(),
+            platform.is_windows().then_some("original")
+        );
         assert!(has_encoded_separator(
             "file:///src/nested%2fmain.go",
             platform
@@ -3035,69 +3105,38 @@ fn diagnostics_published_under_the_resolved_path_reach_the_linked_document() {
     assert_eq!(event.diagnostics.map(|list| list.len()), Some(1));
 }
 
-#[cfg(unix)]
-fn open_document(uri: &str) -> (String, LspClientDocument) {
-    (
-        uri.to_string(),
-        LspClientDocument {
-            uri: uri.to_string(),
-            language_id: "go".to_string(),
-            version: 1,
-            text: "".into(),
-        },
-    )
-}
-
-// Servers publish for many files nobody has open. A session whose documents
-// were not opened through a link must remember that and leave those
-// messages untouched; closing a document must forget what was learned.
-#[cfg(unix)]
 #[test]
 fn diagnostics_for_unlinked_documents_are_left_alone_and_forgotten_on_close() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock should follow the Unix epoch")
-        .as_nanos();
-    let scratch = ScratchDirectory(std::env::temp_dir().join(format!(
-        "lithe-unlinked-diagnostics-{}-{stamp}",
-        std::process::id()
-    )));
-    std::fs::create_dir_all(&scratch.0).expect("scratch should be creatable");
-    let real = scratch.0.canonicalize().expect("scratch canonicalizes");
-    std::fs::write(real.join("main.go"), "package main").expect("source file");
-    std::fs::write(real.join("other.go"), "package main").expect("source file");
-    let uri_of = |name: &str| {
-        url::Url::from_file_path(real.join(name))
-            .expect("file converts to a URI")
-            .to_string()
-    };
-    let message = |uri: &str| {
-        json!({
-            "jsonrpc": "2.0",
-            "method": "textDocument/publishDiagnostics",
-            "params": { "uri": uri, "diagnostics": [] }
-        })
-    };
-
-    let documents: BTreeMap<_, _> = [open_document(&uri_of("main.go"))].into();
-    let mut linked = LinkedDocumentPaths::default();
+    let workspace = TemporaryWorkspace::recursive("diagnostic-buffer-cache");
+    let mut harness = Harness::start(|request| workspace.configure(request));
+    harness.server.complete_initialize(ready_capabilities());
+    harness.await_state(LspLifecycleState::Ready);
+    let session = harness.session();
+    let file = workspace.root.join("reactor/module-a/nested/main.go");
+    let uri = url::Url::from_file_path(&file).unwrap().to_string();
+    let other = workspace.root.join("other.go");
+    std::fs::write(&other, "package main").unwrap();
+    let other = url::Url::from_file_path(other).unwrap().to_string();
+    harness.sync(&uri, "package main");
+    publish_diagnostics(&session, &other, Value::Null, "disk");
     assert_eq!(
-        diagnostics_addressed_to_open_document(
-            &documents,
-            &mut linked,
-            &message(&uri_of("other.go"))
-        ),
-        None
+        diagnostic_events(&session),
+        vec![(other, vec!["disk".to_owned()])]
     );
-    assert!(linked.resolved.is_empty());
-    assert!(linked.examined.contains(&uri_of("main.go")));
-
-    diagnostics_addressed_to_open_document(
-        &BTreeMap::new(),
-        &mut linked,
-        &message(&uri_of("other.go")),
+    assert_eq!(
+        session
+            .lock_state()
+            .unwrap()
+            .linked_document_paths
+            .get(&uri),
+        Some(&file.canonicalize().unwrap())
     );
-    assert!(linked.examined.is_empty());
+    session.close_document(&uri).unwrap();
+    assert!(session
+        .lock_state()
+        .unwrap()
+        .linked_document_paths
+        .is_empty());
 }
 
 #[test]
